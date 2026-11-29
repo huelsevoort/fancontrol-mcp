@@ -401,7 +401,8 @@ internal sealed class EngineBridge
             DateTime.Now,
             _engine.Controls.Cast<object>().Select(c => (c, Clone(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList(),
             _engine.FanCurves.Cast<object>().Select(c => (c, Clone(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList(),
-            _engine.CustomSensors.Cast<object>().Select(c => (c, Clone(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList()));
+            _engine.CustomSensors.Cast<object>().Select(c => (c, Clone(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList(),
+            HardwareSensorObjects().Select(c => (c, CloneHardware(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList()));
         lock (_restorePoints)
         {
             _restorePoints.Add(rp);
@@ -424,22 +425,71 @@ internal sealed class EngineBridge
                  ?? throw new ToolException(id is null ? "No restore point exists yet." : $"Restore point '{id}' not found.");
         }
 
+        // Match snapshot entries to the *current* engine objects by identity (control/sensor identifier, curve
+        // name), never by object reference: FanControl rebuilds every control, curve and sensor object when a
+        // config is loaded or changes are discarded in its UI. Comparing references then matched nothing, the
+        // configs went to detached objects and every live curve and sensor was deleted.
         var removedCurves = new JsonArray();
         var removedSensors = new JsonArray();
+        var recreated = new JsonArray();
+        var skipped = new JsonArray();
         OnFanControlThread(() =>
         {
-            foreach (var (target, config) in rp.Controls) ApplyConfig(target, config);
-            foreach (var (target, config) in rp.Sensors) ApplyConfig(target, config);
-            foreach (var (target, config) in rp.Curves) ApplyConfig(target, config);
+            // 0. Hardware temperature and fan sensors: only their settings (name, hidden); they cannot be created or removed.
+            var liveHardware = HardwareSensorObjects().ToList();
+            foreach (var (target, config) in rp.HardwareSensors)
+                if (FindLive(liveHardware, target, SensorKey(target), SensorKey) is { } live) ApplyConfig(live, config);
 
-            var keepCurves = rp.Curves.Select(c => c.Target).ToHashSet(ReferenceEqualityComparer.Instance);
-            foreach (var curve in _engine.FanCurves.Cast<object>().Where(c => !keepCurves.Contains(c)).ToList())
+            // 1. Custom sensors first: curves reference them.
+            var liveSensors = _engine.CustomSensors.Cast<object>().ToList();
+            foreach (var (target, config) in rp.Sensors)
+            {
+                var key = SensorKey(target);
+                var live = FindLive(liveSensors, target, key, SensorKey);
+                if (live is null && key is not null && TryParseKind<CustomSensorType>(target, "Sensor", out var kind))
+                {
+                    live = _engine.AddCustomSensor(kind, key[(key.IndexOf('/') + 1)..]);
+                    if (!string.Equals(SensorKey(live), key, StringComparison.OrdinalIgnoreCase))
+                        skipped.Add($"sensor '{key}' was recreated as '{SensorKey(live)}'");
+                    else recreated.Add(key);
+                }
+                if (live is not null) ApplyConfig(live, config);
+                else skipped.Add($"sensor '{key ?? "?"}' could not be recreated");
+            }
+
+            // 2. Fan curves.
+            var liveCurves = _engine.FanCurves.Cast<object>().ToList();
+            foreach (var (target, config) in rp.Curves)
+            {
+                var key = CurveKey(target);
+                var live = FindLive(liveCurves, target, key, CurveKey);
+                if (live is null && key is not null && TryParseKind<FanCurveType>(target, "FanCurve", out var kind))
+                {
+                    live = _engine.AddFanCurve(kind, key);
+                    recreated.Add(key);
+                }
+                if (live is not null) ApplyConfig(live, config);
+                else skipped.Add($"fan curve '{key ?? "?"}' could not be recreated");
+            }
+
+            // 3. Controls last: their config selects curves by name. Hardware controls cannot be created.
+            var liveControls = _engine.Controls.Cast<object>().ToList();
+            foreach (var (target, config) in rp.Controls)
+            {
+                var key = SensorKey(target);
+                if (FindLive(liveControls, target, key, SensorKey) is { } live) ApplyConfig(live, config);
+                else skipped.Add($"control '{key ?? "?"}' no longer exists");
+            }
+
+            // 4. Remove what was created after the snapshot (by identity).
+            var keepCurves = rp.Curves.Select(c => CurveKey(c.Target)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var curve in _engine.FanCurves.Cast<object>().Where(c => CurveKey(c) is { } k && !keepCurves.Contains(k)).ToList())
             {
                 _engine.RemoveFanCurve((IFanCurveId)curve);
                 removedCurves.Add(((IFanCurveId)curve).Name);
             }
-            var keepSensors = rp.Sensors.Select(c => c.Target).ToHashSet(ReferenceEqualityComparer.Instance);
-            foreach (var sensor in _engine.CustomSensors.Cast<object>().Where(s => !keepSensors.Contains(s)).ToList())
+            var keepSensors = rp.Sensors.Select(s => SensorKey(s.Target)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var sensor in _engine.CustomSensors.Cast<object>().Where(s => SensorKey(s) is { } k && !keepSensors.Contains(k)).ToList())
             {
                 _engine.RemoveCustomSensor((ISensorId)sensor);
                 removedSensors.Add(((ISensorId)sensor).Identifier);
@@ -450,17 +500,94 @@ internal sealed class EngineBridge
         result["restored"] = true;
         result["removedFanCurves"] = removedCurves;
         result["removedCustomSensors"] = removedSensors;
+        if (recreated.Count > 0) result["recreated"] = recreated;
+        if (skipped.Count > 0) result["warnings"] = skipped;
         return result;
     }
 
+    private static string? CurveKey(object? o) => (o as IFanCurveId)?.Name;
+    private static string? SensorKey(object? o) => (o as ISensorId)?.Identifier;
+
+    /// <summary>The snapshot object itself if it is still live, otherwise the live object with the same key.</summary>
+    internal static object? FindLive(IReadOnlyList<object> live, object snapshotTarget, string? key, Func<object?, string?> keyOf)
+        => live.FirstOrDefault(o => ReferenceEquals(o, snapshotTarget))
+           ?? (key is null ? null : live.FirstOrDefault(o => string.Equals(keyOf(o), key, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Maps an engine class name such as GraphFanCurve / TimeAverageSensor to its FanCurveType / CustomSensorType.</summary>
+    internal static bool TryParseKind<TEnum>(object target, string suffix, out TEnum kind) where TEnum : struct, Enum
+    {
+        var name = target.GetType().Name;
+        if (name.EndsWith(suffix, StringComparison.Ordinal)) name = name[..^suffix.Length];
+        return Enum.TryParse(name, ignoreCase: false, out kind);
+    }
+
     private sealed record RestorePoint(string Id, string Label, DateTime Created,
-        List<(object Target, object Config)> Controls, List<(object Target, object Config)> Curves, List<(object Target, object Config)> Sensors)
+        List<(object Target, object Config)> Controls, List<(object Target, object Config)> Curves, List<(object Target, object Config)> Sensors,
+        List<(object Target, object Config)> HardwareSensors)
     {
         public JsonObject ToJson() => new()
         {
             ["id"] = Id, ["label"] = Label, ["created"] = Created.ToString("HH:mm:ss"),
-            ["controls"] = Controls.Count, ["fanCurves"] = Curves.Count, ["customSensors"] = Sensors.Count,
+            ["controls"] = Controls.Count, ["fanCurves"] = Curves.Count, ["customSensors"] = Sensors.Count, ["hardwareSensors"] = HardwareSensors.Count,
         };
+    }
+
+    /// <summary>A hardware sensor's settings (name, hidden) copied with FanControl's own copy constructor. Only for hardware
+    /// sensors: a custom sensor's config would lose its own fields, which is why <see cref="Clone"/> does not do this.</summary>
+    private static object? CloneHardware(object? config) => config is ISensorConfig c ? new SerializableSensorConfig(c) : null;
+
+    /// <summary>Hardware temperature and fan (speed) sensors, hidden ones included; custom sensors are not among them.</summary>
+    private IEnumerable<object> HardwareSensorObjects()
+        => _engine.Temperatures.Cast<object>().Concat(_engine.SpeedSensors.Cast<object>());
+
+    /// <summary>Shows or hides a control, fan sensor, temperature sensor or fan curve in FanControl's UI. Hidden items keep
+    /// working; only their visibility changes.</summary>
+    public JsonObject SetHidden(string reference, bool hidden, string? kind)
+    {
+        var items = Read(() =>
+            _engine.Controls.Cast<object>().Select(o => (Kind: "control", Obj: o))
+                .Concat(_engine.SpeedSensors.Cast<object>().Select(o => (Kind: "fan", Obj: o)))
+                .Concat(_engine.Temperatures.Cast<object>().Concat(_engine.CustomSensors).Select(o => (Kind: "temperature", Obj: o)))
+                .Concat(_engine.FanCurves.Cast<object>().Select(o => (Kind: "curve", Obj: o)))
+                .ToList());
+        var keyed = items.Select(i => (i.Kind, Id: i.Kind == "curve" ? (i.Obj as IFanCurveId)?.Name ?? "" : (i.Obj as ISensorId)?.Identifier ?? "",
+            Names: i.Kind == "curve" ? [(i.Obj as IFanCurveId)?.Name ?? ""] : new[] { DisplayName(i.Obj), (i.Obj as ISensorSource)?.Name ?? "" })).ToList();
+        var index = PickItem(keyed.Select(k => (k.Kind, k.Id, (IReadOnlyList<string>)k.Names)).ToList(), reference, kind);
+        var (itemKind, target) = items[index];
+
+        if (itemKind == "control")
+        {
+            var json = UpdateControl(keyed[index].Id, cfg => cfg.IsHidden = hidden);
+            json["kind"] = itemKind;
+            return json;
+        }
+        var config = GetProperty(target, "Config");
+        var isHardware = Read(() => HardwareSensorObjects().Any(o => ReferenceEquals(o, target)));
+        var copy = itemKind != "curve" && isHardware ? CloneHardware(config) : Clone(config);
+        var prop = copy?.GetType().GetProperty("IsHidden");
+        if (copy is null || ReferenceEquals(copy, config) || prop is not { CanWrite: true })
+            throw new ToolException($"The hidden flag of {itemKind} '{keyed[index].Id}' cannot be changed in this FanControl version.");
+        prop.SetValue(copy, hidden);
+        OnFanControlThread(() => { ApplyConfig(target, copy); return true; });
+        return new JsonObject { ["kind"] = itemKind, ["id"] = keyed[index].Id, ["name"] = keyed[index].Names[0], ["hidden"] = hidden };
+    }
+
+    /// <summary>Index of the item matching <paramref name="reference"/>: by id first, else by a unique name. Names shared by
+    /// different kinds (a control and its fan sensor are often named alike) need the id or <paramref name="kind"/>.</summary>
+    internal static int PickItem(IReadOnlyList<(string Kind, string Id, IReadOnlyList<string> Names)> items, string reference, string? kind)
+    {
+        if (string.IsNullOrWhiteSpace(reference)) throw new ToolException("An item id or name is required.");
+        if (kind is not null && kind is not ("control" or "fan" or "temperature" or "curve"))
+            throw new ToolException("'kind' must be control, fan, temperature or curve.");
+        var candidates = Enumerable.Range(0, items.Count).Where(i => kind is null || items[i].Kind == kind).ToList();
+        var byId = candidates.Where(i => string.Equals(items[i].Id, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (byId.Count == 1) return byId[0];
+        var byName = (byId.Count > 1 ? byId : candidates)
+            .Where(i => items[i].Names.Any(n => string.Equals(n, reference, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (byName.Count == 1) return byName[0];
+        if (byName.Count > 1)
+            throw new ToolException($"'{reference}' matches several items, use the id or kind: {string.Join(", ", byName.Select(i => $"{items[i].Kind} {items[i].Id}"))}");
+        throw new ToolException($"No {kind ?? "control, fan, temperature sensor or fan curve"} with id or name '{reference}'.");
     }
 
     /// <summary>Copies a config object with FanControl's own copy constructors so later edits cannot change the snapshot.</summary>

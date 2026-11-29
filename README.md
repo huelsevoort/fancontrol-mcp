@@ -35,7 +35,11 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
 
 ## Quick start
 
-Requirements: FanControl V285+, [.NET 10 SDK](https://dotnet.microsoft.com/download) to build.
+Requirements: FanControl V285+ **.NET 10 edition**, [.NET 10 SDK](https://dotnet.microsoft.com/download) to build.
+
+> **.NET Framework edition is not supported.** FanControl is also distributed as a .NET Framework 4.8 build. It cannot load
+> this plugin, and the failed load aborts FanControl's whole sensor initialization (no fans, no temperatures). `install.ps1`
+> detects that edition and refuses to install; switch to the .NET 10 build of FanControl first.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -132,7 +136,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Area | Tools |
 |---|---|
 | Read | `get_status`, `get_snapshot`, `list_temperatures`, `list_fans`, `list_controls`, `list_fan_curves`, `list_configs`, `list_hardware_sensors`, `detect_hardware` |
-| Control | `set_fan_speed`, `set_fan_automatic`, `set_control_enabled`, `set_virtual_sensor` |
+| Control | `set_fan_speed`, `set_fan_automatic`, `set_control_enabled`, `set_hidden`, `set_virtual_sensor` |
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
 | Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
 | Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `analyze_fan_setup` |
