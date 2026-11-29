@@ -18,6 +18,8 @@ internal static class FanControlTools
         """
         This server controls FanControl (https://getfancontrol.com), the Windows fan control software, on the user's PC.
         Typical flow: call get_snapshot to see temperatures, fan speeds and controls, then act.
+        Items hidden in FanControl's UI still work: pass include_hidden to get_snapshot and the list tools to see them; every
+        other tool reads and changes them by id like any item, and set_hidden shows or hides one.
         For a first-time or complete setup ("set up my fans", "optimise everything"), run the guided setup: setup_wizard ->
         interview the user step by step -> save_system_profile -> propose_baseline_config -> confirm -> apply_baseline_config ->
         validate under real load with start_measurement / mark_phase / get_measurement_summary -> save_config when the user agrees.
@@ -152,16 +154,17 @@ internal static class FanControlTools
                 }),
 
             new McpTool("get_snapshot", "Snapshot of all sensors",
-                "One-call overview: all visible temperatures (incl. custom sensors), fan speeds (RPM), controls with their current %, mode and fan curve, plus the plugin's virtual sensors. Start here.",
-                Schema.Object(), ReadOnly: true,
-                _ =>
+                "One-call overview: all visible temperatures (incl. custom sensors), fan speeds (RPM), controls with their current %, mode and fan curve, plus the plugin's virtual sensors. Start here. include_hidden adds the items hidden in FanControl's UI (marked hidden: true).",
+                includeHidden, ReadOnly: true,
+                a =>
                 {
                     var e = Engine();
+                    var all = Arg.Bool(a, "include_hidden");
                     return new JsonObject
                     {
-                        ["temperatures"] = e.Temperatures(false),
-                        ["fans"] = e.Fans(false),
-                        ["controls"] = e.Controls(false),
+                        ["temperatures"] = e.Temperatures(all),
+                        ["fans"] = e.Fans(all),
+                        ["controls"] = e.Controls(all),
                         ["virtualSensors"] = VirtualJson(),
                     };
                 }),
@@ -212,6 +215,21 @@ internal static class FanControlTools
                     RequireWrite();
                     return Engine().SetAutomatic(Arg.String(a, "control"), Arg.OptString(a, "fan_curve"));
                 }),
+
+            new McpTool("set_hidden", "Show/hide an item",
+                "Shows or hides a control, fan sensor, temperature sensor or fan curve in FanControl's UI. Hidden items keep working and every tool " +
+                "reads and changes them (lists need include_hidden); this changes only visibility. Restore points undo it. Not persisted until save_config.",
+                Schema.Object(
+                    ("item", Schema.String("Id (preferred) or displayed name of the control, sensor or curve."), true),
+                    ("hidden", Schema.Boolean("true to hide it, false to show it."), true),
+                    ("kind", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("control", "fan", "temperature", "curve"),
+                        ["description"] = "Needed only when a name matches several kinds, e.g. a control and its fan sensor." }, false)),
+                ReadOnly: false,
+                a =>
+                {
+                    RequireWrite();
+                    return Engine().SetHidden(Arg.String(a, "item"), Arg.Bool(a, "hidden"), Arg.OptString(a, "kind"));
+                }, Idempotent: true),
 
             new McpTool("set_control_enabled", "Enable/disable a control",
                 "Enables or disables a control. A disabled control is released back to the BIOS / hardware default. Not persisted until save_config.",

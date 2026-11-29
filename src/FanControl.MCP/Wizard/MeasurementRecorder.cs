@@ -34,7 +34,11 @@ internal sealed class MeasurementRecorder : IDisposable
     private sealed record Sample(DateTime Time, string Phase, Dictionary<string, double> Values, string? GpuThrottle);
     private sealed record Guard(double CpuMax, double GpuMax, string RestorePointId);
     private sealed record Keys(string? CpuTemp, string? GpuTemp, IReadOnlyList<(string Id, string Name)> Fans, IReadOnlyList<string> CpuClocks, string? CpuEffective,
-        string? CpuLoad, string? GpuLoad, string? GpuClock, string? GpuPower, string? CpuPower);
+        string? CpuLoad, string? GpuLoad, string? GpuClock, string? GpuPower, string? CpuPower)
+    {
+        /// <summary>Further temperatures recorded as "temp NAME": the caller's list, or every sensor a fan curve reads.</summary>
+        public IReadOnlyList<(string Id, string Name)> Temps { get; init; } = [];
+    }
 
     public MeasurementRecorder(Func<EngineBridge?> bridge, Action<string> log)
     {
@@ -46,7 +50,8 @@ internal sealed class MeasurementRecorder : IDisposable
 
     public bool Running { get { lock (_lock) return _timer is not null; } }
 
-    public JsonObject Start(string phase, int intervalSeconds, int maxMinutes, double? cpuMax, double? gpuMax, bool guard)
+    public JsonObject Start(string phase, int intervalSeconds, int maxMinutes, double? cpuMax, double? gpuMax, bool guard,
+        IReadOnlyList<string>? temperatureSensors = null)
     {
         var bridge = _bridge() ?? throw new ToolException("FanControl engine not reachable.");
         intervalSeconds = Math.Clamp(intervalSeconds, 2, 60);
@@ -56,6 +61,19 @@ internal sealed class MeasurementRecorder : IDisposable
         var detection = HardwareDetector.Detect(temps, bridge.Fans(false), bridge.Controls(false),
             bridge.HardwareSensorsJson(BackendSensorType.UsagePercent, BackendSensorType.Frequency, BackendSensorType.Power), []);
         var keys = BuildKeys(detection, bridge);
+        var allTemps = bridge.Temperatures(true).OfType<JsonObject>()
+            .Select(t => (Id: t["id"]?.ToString() ?? "", Name: t["name"]?.ToString() ?? t["id"]?.ToString() ?? "")).Where(t => t.Id.Length > 0).ToList();
+        var wanted = temperatureSensors ?? CurveSources(bridge.FanCurves());
+        var unknown = wanted.Where(id => allTemps.All(t => !string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (temperatureSensors is not null && unknown.Count > 0)
+            throw new ToolException($"Unknown temperature sensor(s): {string.Join(", ", unknown)}. See list_temperatures (include_hidden).");
+        keys = keys with
+        {
+            Temps = Named(wanted.Where(id => !string.Equals(id, keys.CpuTemp, StringComparison.OrdinalIgnoreCase)
+                                             && !string.Equals(id, keys.GpuTemp, StringComparison.OrdinalIgnoreCase)
+                                             && unknown.All(u => u != id))
+                .Select(id => allTemps.First(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase))).ToList()),
+        };
 
         Guard? g = null;
         if (guard)
@@ -113,6 +131,8 @@ internal sealed class MeasurementRecorder : IDisposable
                 ["sources"] = _keys is null ? null : new JsonObject
                 {
                     ["cpuTemperature"] = _keys.CpuTemp, ["gpuTemperature"] = _keys.GpuTemp,
+                    ["temperatures"] = new JsonArray(_keys.Temps.Select(t => (JsonNode)JsonValue.Create(t.Id)!).ToArray()),
+                    ["fans"] = _keys.Fans.Count,
                     ["cpuClocks"] = _keys.CpuClocks.Count, ["gpu"] = _nvidiaSmi is not null ? "nvidia-smi" : _keys.GpuClock is not null ? "FanControl sensors" : "temperature only",
                 },
                 ["events"] = new JsonArray(_events.Select(e => (JsonNode)e.DeepClone()).ToArray()),
@@ -181,11 +201,13 @@ internal sealed class MeasurementRecorder : IDisposable
             var temps = bridge.Temperatures(true).OfType<JsonObject>().ToDictionary(t => t["id"]!.ToString(), t => Num(t["value"]), StringComparer.OrdinalIgnoreCase);
             if (keys.CpuTemp is not null && temps.GetValueOrDefault(keys.CpuTemp) is { } ct) values["cpu_temp_c"] = ct;
             if (keys.GpuTemp is not null && temps.GetValueOrDefault(keys.GpuTemp) is { } gt) values["gpu_temp_c"] = gt;
+            foreach (var (id, name) in keys.Temps)
+                if (temps.GetValueOrDefault(id) is { } tv) values[$"temp {name}"] = tv;
 
             var fans = bridge.Fans(true).OfType<JsonObject>().ToDictionary(f => f["id"]!.ToString(), f => Num(f["value"]), StringComparer.OrdinalIgnoreCase);
             foreach (var (id, name) in keys.Fans)
                 if (fans.GetValueOrDefault(id) is { } rpm) values[$"rpm {name}"] = rpm;
-            foreach (var c in bridge.Controls(false).OfType<JsonObject>())
+            foreach (var c in bridge.Controls(true).OfType<JsonObject>())
                 if (Num(c["currentPercent"]) is { } pct) values[$"pct {c["name"]}"] = pct;
 
             var hw = bridge.HardwareSensors(BackendSensorType.UsagePercent, BackendSensorType.Frequency, BackendSensorType.Power)
@@ -292,13 +314,9 @@ internal sealed class MeasurementRecorder : IDisposable
         var fans = (detection["controls"] as JsonArray ?? []).OfType<JsonObject>()
             .Where(c => c["rpmSensorId"] is not null && c["connected"]?.GetValue<bool?>() != false)
             .Select(c => (c["rpmSensorId"]!.ToString(), c["name"]?.ToString() ?? c["rpmSensorId"]!.ToString())).ToList();
-        // Also GPU fans that are not paired with a control.
-        foreach (var f in bridge.Fans(false).OfType<JsonObject>())
-        {
-            var id = f["id"]?.ToString();
-            if (id is not null && (id.Contains("nvapi", StringComparison.OrdinalIgnoreCase) || id.Contains("gpu", StringComparison.OrdinalIgnoreCase)) && fans.All(x => x.Item1 != id))
-                fans.Add((id, f["name"]?.ToString() ?? id));
-        }
+        // Also every other fan sensor, hidden ones included: GPU fans not paired with a control, and fans on headers whose
+        // control is hidden in FanControl's UI (a pump header driving a case fan, say), which detection never sees.
+        fans = Named(AddMissingFans(fans, bridge.Fans(true)));
 
         var hw = bridge.HardwareSensors(BackendSensorType.UsagePercent, BackendSensorType.Frequency, BackendSensorType.Power);
         bool IsCpu(ISensorSource s) => s.Identifier.Contains("cpu", StringComparison.OrdinalIgnoreCase);
@@ -316,6 +334,47 @@ internal sealed class MeasurementRecorder : IDisposable
             hw.FirstOrDefault(s => IsCpu(s) && s.Type == BackendSensorType.Power && s.Name.Contains("Package", StringComparison.OrdinalIgnoreCase))?.Identifier);
     }
 
+    /// <summary>The temperature sensors fan curves read (selectedTempSource), in curve order, without duplicates.</summary>
+    internal static List<string> CurveSources(JsonArray curves)
+    {
+        var ids = new List<string>();
+        foreach (var c in curves.OfType<JsonObject>())
+        {
+            var src = c["config"]?["selectedTempSource"];
+            var id = src switch
+            {
+                JsonValue v when v.TryGetValue<string>(out var s) => s,
+                JsonObject o => (o["identifier"] ?? o["Identifier"])?.ToString(),
+                _ => null,
+            };
+            if (!string.IsNullOrWhiteSpace(id) && !ids.Contains(id, StringComparer.OrdinalIgnoreCase)) ids.Add(id);
+        }
+        return ids;
+    }
+
+    /// <summary>The detected fans plus every fan sensor in <paramref name="allFans"/> they do not already cover.</summary>
+    internal static List<(string Id, string Name)> AddMissingFans(IEnumerable<(string Id, string Name)> detected, JsonArray allFans)
+    {
+        var fans = detected.ToList();
+        foreach (var f in allFans.OfType<JsonObject>())
+        {
+            var id = f["id"]?.ToString();
+            if (id is not null && fans.All(x => !string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase)))
+                fans.Add((id, f["name"]?.ToString() ?? id));
+        }
+        return fans;
+    }
+
+    /// <summary>Keeps metric keys unique: a name already taken gets its sensor id appended.</summary>
+    internal static List<(string Id, string Name)> Named(IEnumerable<(string Id, string Name)> items)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var outList = new List<(string Id, string Name)>();
+        foreach (var (id, name) in items)
+            outList.Add((id, seen.Add(name) ? name : $"{name} ({id})"));
+        return outList;
+    }
+
     private void AddEvent(string type, string text)
     {
         lock (_lock)
@@ -329,7 +388,7 @@ internal sealed class MeasurementRecorder : IDisposable
     {
         "cpu_temp_c" => 0, "gpu_temp_c" => 1, "cpu_clock_mhz" => 2, "cpu_clock_max_mhz" => 3, "cpu_effective_clock_mhz" => 3, "cpu_load_pct" => 4, "cpu_power_w" => 5,
         "gpu_clock_mhz" => 6, "gpu_load_pct" => 7, "gpu_power_w" => 8,
-        _ => key.StartsWith("rpm", StringComparison.Ordinal) ? 10 : 20,
+        _ => key.StartsWith("temp ", StringComparison.Ordinal) ? 9 : key.StartsWith("rpm", StringComparison.Ordinal) ? 10 : 20,
     };
 
     private static double? Num(JsonNode? n) => n is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;

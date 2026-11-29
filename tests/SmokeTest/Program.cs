@@ -140,7 +140,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); RestoreMatchingTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); RestoreMatchingTests(); MeasurementKeyTests(); HiddenPickTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -495,6 +495,54 @@ void RestoreMatchingTests()
     Check("restore: curve kind from class name", FanControl.MCP.Engine.EngineBridge.TryParseKind<TestKind>(new GraphFanCurve(), "FanCurve", out var k1) && k1 == TestKind.Graph);
     Check("restore: sensor kind from class name", FanControl.MCP.Engine.EngineBridge.TryParseKind<TestKind>(new TimeAverageSensor(), "Sensor", out var k2) && k2 == TestKind.TimeAverage);
     Check("restore: unknown kind rejected", !FanControl.MCP.Engine.EngineBridge.TryParseKind<TestKind>(new Keyed("x"), "Sensor", out _));
+}
+
+// The measurement records every fan (hidden headers included) and the temperatures fan curves read, e.g. DIMM sensors.
+void MeasurementKeyTests()
+{
+    var curves = JsonNode.Parse("""
+        [
+          {"name":"CPU","type":"GraphFanCurve","config":{"selectedTempSource":"/amdcpu/0/temperature/2"}},
+          {"name":"RAM","type":"GraphFanCurve","config":{"selectedTempSource":"/memory/dimm/1/temperature/0"}},
+          {"name":"RAM again","type":"LinearFanCurve","config":{"selectedTempSource":{"identifier":"/MEMORY/dimm/1/temperature/0"}}},
+          {"name":"RAM B","type":"GraphFanCurve","config":{"selectedTempSource":{"identifier":"/memory/dimm/3/temperature/0"}}},
+          {"name":"Mix","type":"MixFanCurve","config":{"selectedFanCurves":["CPU","RAM"]}},
+          {"name":"Flat","type":"FlatFanCurve","config":{"percent":40}}
+        ]
+        """)!.AsArray();
+    var src = FanControl.MCP.Wizard.MeasurementRecorder.CurveSources(curves);
+    Check("measurement: curve sources, once each, in order",
+        src.SequenceEqual(["/amdcpu/0/temperature/2", "/memory/dimm/1/temperature/0", "/memory/dimm/3/temperature/0"]), string.Join(", ", src));
+
+    var all = JsonNode.Parse("""
+        [{"id":"/lpc/a/fan/0","name":"CPU Front"},{"id":"/lpc/b/fan/0","name":"System Fan #5 / Pump"},{"id":"/LPC/A/FAN/0","name":"dup"}]
+        """)!.AsArray();
+    var fans = FanControl.MCP.Wizard.MeasurementRecorder.AddMissingFans([("/lpc/a/fan/0", "CPU Front")], all);
+    Check("measurement: hidden-header fan added, detected one kept", fans.Count == 2 && fans[1] == ("/lpc/b/fan/0", "System Fan #5 / Pump"));
+
+    var named = FanControl.MCP.Wizard.MeasurementRecorder.Named([("a", "Temperature"), ("b", "Temperature"), ("c", "DIMM #1")]);
+    Check("measurement: duplicate names get their id", named[1].Name == "Temperature (b)" && named[0].Name == "Temperature" && named[2].Name == "DIMM #1");
+}
+
+// set_hidden finds items by id first, else by a unique name; a control and its fan sensor often share a name.
+void HiddenPickTests()
+{
+    IReadOnlyList<(string Kind, string Id, IReadOnlyList<string> Names)> items =
+    [
+        ("control", "/lpc/b/control/0", ["System Fan #5 / Pump"]),
+        ("fan", "/lpc/b/fan/0", ["System Fan #5 / Pump"]),
+        ("temperature", "/memory/dimm/1/temperature/0", ["DIMM #1"]),
+        ("curve", "RAM", ["RAM"]),
+    ];
+    int Pick(string r, string? k = null) => FanControl.MCP.Engine.EngineBridge.PickItem(items, r, k);
+    bool Throws(string r, string? k, string text)
+    {
+        try { Pick(r, k); return false; } catch (FanControl.MCP.Mcp.ToolException e) { return e.Message.Contains(text); }
+    }
+    Check("hidden: id wins", Pick("/LPC/B/FAN/0") == 1);
+    Check("hidden: unique name", Pick("dimm #1") == 2 && Pick("RAM") == 3);
+    Check("hidden: shared name needs id or kind", Throws("System Fan #5 / Pump", null, "/lpc/b/control/0") && Pick("System Fan #5 / Pump", "fan") == 1);
+    Check("hidden: unknown item and kind refused", Throws("nope", null, "No control") && Throws("RAM", "pump", "'kind' must be"));
 }
 
 sealed record Keyed(string Key);
