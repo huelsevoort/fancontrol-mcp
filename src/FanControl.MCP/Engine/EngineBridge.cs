@@ -180,10 +180,19 @@ internal sealed class EngineBridge
     {
         var state = _state ?? throw new InvalidOperationException("Configuration management is not available in this FanControl version.");
         var file = state.CurrentConfigFileName;
-        var ok = OnFanControlThread(() => state.SaveAllConfig(file));
+        var ok = OnFanControlThread(() => SaveEngineSection(state));
         if (!ok) throw new ToolException($"FanControl could not save '{file}'.");
         return new JsonObject { ["saved"] = file };
     }
+
+    /// <summary>
+    /// Writes the engine's section ("FanControl": controls, fan curves, custom sensors, sensor names) into the current
+    /// config file and keeps every other section as the file has it. SaveAllConfig writes only the sections registered
+    /// in this process and replaces the whole file; in service mode the service registers only the engine's section, as
+    /// "Sensors" (which hardware libraries FanControl loads) and "MainWindow" belong to the desktop app, so it deleted
+    /// both. No file name: FanControl's SavePartialConfig(key, fileName) passes the name on as the section's value.
+    /// </summary>
+    internal static bool SaveEngineSection(IApplicationState state) => state.SavePartialConfig("FanControl");
 
     // ------------------------------------------------------------------ curve & tuning editing
 
