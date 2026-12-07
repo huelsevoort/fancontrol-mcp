@@ -21,6 +21,9 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
     private DateTime _lastLocateAttempt = DateTime.MinValue;
     private string _locateError = "not searched yet";
     private WizardContext? _wizard;
+    private DateTime _nextStartAttemptUtc = DateTime.MinValue;
+    private TimeSpan _startRetryDelay = TimeSpan.FromSeconds(2);
+    private string? _lastStartError;
 
     public McpPlugin(IPluginLogger logger)
     {
@@ -57,7 +60,14 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
 
     public void Update()
     {
-        // Values are read live from the engine on request; nothing to poll here.
+        // Values are read live from the engine on request. The only background work is retrying a failed
+        // bind: on a refresh FanControl may construct the new plugin instance before the previous one is
+        // closed, so the first StartServer() can hit "address already in use" on the fixed port.
+        lock (_sync)
+        {
+            if (_server is null && _settings is not null && DateTime.UtcNow >= _nextStartAttemptUtc)
+                StartServer();
+        }
     }
 
     public void Close()
@@ -70,6 +80,9 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
             _wizard = null;
             _engine = null;
             _lastLocateAttempt = DateTime.MinValue;
+            _nextStartAttemptUtc = DateTime.MinValue;
+            _startRetryDelay = TimeSpan.FromSeconds(2);
+            _lastStartError = null;
         }
     }
 
@@ -124,12 +137,20 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
             {
                 server.Start();
                 _server = server;
+                _startRetryDelay = TimeSpan.FromSeconds(2);
+                _lastStartError = null;
                 Log($"MCP server listening on {server.Endpoint}");
             }
             catch (Exception e)
             {
                 server.Dispose();
-                Log($"Could not start MCP server on {_settings.BindAddress}:{_settings.Port}: {e.Message}");
+                if (!string.Equals(_lastStartError, e.Message, StringComparison.Ordinal))
+                {
+                    Log($"Could not start MCP server on {_settings.BindAddress}:{_settings.Port}: {e.Message} (will retry)");
+                    _lastStartError = e.Message;
+                }
+                _nextStartAttemptUtc = DateTime.UtcNow + _startRetryDelay;
+                _startRetryDelay = TimeSpan.FromSeconds(Math.Min(60, _startRetryDelay.TotalSeconds * 2));
             }
         }
     }
