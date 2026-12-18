@@ -191,6 +191,8 @@ internal sealed class EngineBridge
     /// in this process and replaces the whole file; in service mode the service registers only the engine's section, as
     /// "Sensors" (which hardware libraries FanControl loads) and "MainWindow" belong to the desktop app, so it deleted
     /// both. No file name: FanControl's SavePartialConfig(key, fileName) passes the name on as the section's value.
+    /// FanControl's desktop app saves the engine the same way (AskForSaveFanControlEngine in FanControl.dll, V288).
+    /// If the file does not exist yet, FanControl writes every registered section instead, as SaveAllConfig did.
     /// </summary>
     internal static bool SaveEngineSection(IApplicationState state) => state.SavePartialConfig("FanControl");
 

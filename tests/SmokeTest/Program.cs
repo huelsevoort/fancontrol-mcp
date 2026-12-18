@@ -499,6 +499,30 @@ void SaveConfigTests()
         Check("save_config: keeps __VERSION__", after["__VERSION__"]?.ToString() == "287");
         var names = after["FanControl"]?["TemperatureSensors"]?.AsArray().Select(s => s?["NickName"]?.ToString()).ToList() ?? [];
         Check("save_config: writes the engine's section", names.SequenceEqual(["NVMe M2A_CPU", "NVMe M2D_SB"]) && JsonNode.DeepEquals(after["FanControl"]?["FanCurves"], before["FanControl"]?["FanCurves"]), string.Join(", ", names));
+        // SavePartialConfig(key, fileName) would store the file name as the section's value (FanControl 286-288):
+        // the section must stay an object and no other file may appear.
+        Check("save_config: section stays an object, same file", after["FanControl"] is JsonObject && Directory.GetFiles(dir).Length == 1,
+            string.Join(", ", Directory.GetFiles(dir).Select(Path.GetFileName)));
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
+
+    // No config file yet (fresh install, or the file was deleted): FanControl writes every registered section,
+    // which is the engine's, so the save still produces a loadable config.
+    dir = Directory.CreateTempSubdirectory("fcmcp-save-new-").FullName;
+    try
+    {
+        var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
+        Check("save_config (no file): config folder", state.ChangeConfigFolder(dir));
+        var engine = new Newtonsoft.Json.Linq.JObject { ["Controls"] = new Newtonsoft.Json.Linq.JArray(), ["FanCurves"] = new Newtonsoft.Json.Linq.JArray() };
+        using var registration = state.RegisterToConfig("FanControl", () => engine);
+        Check("save_config (no file): saved", FanControl.MCP.Engine.EngineBridge.SaveEngineSection(state));
+        var path = Path.Combine(dir, state.CurrentConfigFileName);
+        var after = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path))?.AsObject() : null;
+        Check("save_config (no file): writes the engine's section", after?["FanControl"] is JsonObject && after["__VERSION__"]?.ToString() == "287",
+            after?.ToJsonString() ?? $"{state.CurrentConfigFileName} missing");
     }
     finally
     {
