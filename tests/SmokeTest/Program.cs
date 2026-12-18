@@ -140,7 +140,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); RestoreMatchingTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); RestoreMatchingTests(); EngineTests.Run(Check); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -439,6 +439,8 @@ void AnalyzerTests()
           {"name":"Unused","type":"FlatFanCurve","config":{"percent":50}},
           {"name":"Auto floor","type":"AutoFanCurve","currentOutput":30,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":30,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Auto zero","type":"AutoFanCurve","currentOutput":0,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":0,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
+          {"name":"Trigger floor","type":"TriggerFanCurve","currentOutput":35,"config":{"selectedTempSource":"Time/CPU Avg.","idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
+          {"name":"Trigger no source","type":"TriggerFanCurve","config":{"idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
           {"name":"Gone source","type":"GraphFanCurve","config":{"points":[{"x":30,"y":30},{"x":80,"y":100}],"selectedTempSource":"/does/not/exist","hysteresisConfig":{"hysteresisValueUp":2,"hysteresisValueDown":2,"responseTimeUp":3,"responseTimeDown":3,"ignoreHysteresisAtLimits":true}}}
         ]
         """)!.AsArray();
@@ -449,7 +451,8 @@ void AnalyzerTests()
           {"id":"c/rad","name":"Radiator Top","enabled":true,"manualControl":false,"fanCurve":"Smooth","pairedFanSensorId":"f/3","stepUp":5,"stepDown":20,"start":20,"stop":25},
           {"id":"c/case","name":"Intake Front","enabled":true,"manualControl":false,"fanCurve":"Gone source","stepUp":8,"stepDown":4,"start":10,"stop":5},
           {"id":"c/cpu2","name":"CPU Fan 2","enabled":true,"manualControl":false,"fanCurve":"Auto floor","pairedFanSensorId":"f/5","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
-          {"id":"c/rad2","name":"Radiator Bottom","enabled":true,"manualControl":false,"fanCurve":"Auto zero","pairedFanSensorId":"f/6","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
+          {"id":"c/rad2","name":"Radiator Bottom","enabled":true,"manualControl":false,"fanCurve":"Auto zero","pairedFanSensorId":"f/6","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu3","name":"CPU Fan 3","enabled":true,"manualControl":false,"fanCurve":"Trigger floor","pairedFanSensorId":"f/7","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
         ]
         """)!.AsArray();
 
@@ -473,6 +476,8 @@ void AnalyzerTests()
     Check("analyzer: unused curve", HasCode("CURVE_UNUSED", "curve 'Unused'"));
     Check("analyzer: auto curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 2'"));
     Check("analyzer: auto curve at 0 % flagged", HasCode("ZERO_RPM_CRITICAL", "control 'Radiator Bottom'"));
+    Check("analyzer: trigger curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 3'"));
+    Check("analyzer: trigger curve without source", HasCode("SOURCE_NONE", "curve 'Trigger no source'"));
     Check("analyzer: critical first", result["findings"]![0]!["severity"]!.GetValue<string>() == "critical");
     if (failures > 0) Console.WriteLine(string.Join("\n", codes));
 }

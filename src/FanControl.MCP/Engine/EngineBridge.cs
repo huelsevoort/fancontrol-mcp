@@ -434,44 +434,50 @@ internal sealed class EngineBridge
         var skipped = new JsonArray();
         OnFanControlThread(() =>
         {
-            // 1. Custom sensors first: curves reference them.
+            // 1. Find or recreate every custom sensor and curve before configuring any of them: a mix sensor or
+            //    mix curve may be listed before the sensors/curves it reads, and FanControl's MixSensor throws
+            //    when one of its sources does not exist yet.
             var liveSensors = _engine.CustomSensors.Cast<object>().ToList();
+            var sensors = new List<(string Key, object Live, object Config)>();
             foreach (var (target, config) in rp.Sensors)
             {
                 var key = SensorKey(target);
                 var live = FindLive(liveSensors, target, key, SensorKey);
-                if (live is null && key is not null && TryParseKind<CustomSensorType>(target, "Sensor", out var kind))
+                if (live is null && key is not null && TryGetSensorKind(target, out var kind))
                 {
-                    live = _engine.AddCustomSensor(kind, key[(key.IndexOf('/') + 1)..]);
-                    if (!string.Equals(SensorKey(live), key, StringComparison.OrdinalIgnoreCase))
+                    live = Try(() => _engine.AddCustomSensor(kind, key[(key.IndexOf('/') + 1)..]), $"sensor '{key}'", skipped);
+                    if (live is not null && !string.Equals(SensorKey(live), key, StringComparison.OrdinalIgnoreCase))
                         skipped.Add($"sensor '{key}' was recreated as '{SensorKey(live)}'");
-                    else recreated.Add(key);
+                    else if (live is not null) recreated.Add(key);
                 }
-                if (live is not null) ApplyConfig(live, config);
+                if (live is not null) sensors.Add((key ?? "?", live, config));
                 else skipped.Add($"sensor '{key ?? "?"}' could not be recreated");
             }
 
-            // 2. Fan curves.
             var liveCurves = _engine.FanCurves.Cast<object>().ToList();
+            var curves = new List<(string Key, object Live, object Config)>();
             foreach (var (target, config) in rp.Curves)
             {
                 var key = CurveKey(target);
                 var live = FindLive(liveCurves, target, key, CurveKey);
-                if (live is null && key is not null && TryParseKind<FanCurveType>(target, "FanCurve", out var kind))
+                if (live is null && key is not null && TryGetCurveKind(target, out var kind))
                 {
-                    live = _engine.AddFanCurve(kind, key);
-                    recreated.Add(key);
+                    live = Try(() => _engine.AddFanCurve(kind, key), $"fan curve '{key}'", skipped);
+                    if (live is not null) recreated.Add(key);
                 }
-                if (live is not null) ApplyConfig(live, config);
+                if (live is not null) curves.Add((key ?? "?", live, config));
                 else skipped.Add($"fan curve '{key ?? "?"}' could not be recreated");
             }
 
-            // 3. Controls last: their config selects curves by name. Hardware controls cannot be created.
+            // 2. Configure: sensors (curves read them), then curves, then controls (they select curves by name).
+            //    Hardware controls cannot be created. One item FanControl refuses does not stop the others.
+            foreach (var (key, live, config) in sensors) Try(() => ApplyConfig(live, config), $"sensor '{key}'", skipped);
+            foreach (var (key, live, config) in curves) Try(() => ApplyConfig(live, config), $"fan curve '{key}'", skipped);
             var liveControls = _engine.Controls.Cast<object>().ToList();
             foreach (var (target, config) in rp.Controls)
             {
                 var key = SensorKey(target);
-                if (FindLive(liveControls, target, key, SensorKey) is { } live) ApplyConfig(live, config);
+                if (FindLive(liveControls, target, key, SensorKey) is { } live) Try(() => ApplyConfig(live, config), $"control '{key}'", skipped);
                 else skipped.Add($"control '{key ?? "?"}' no longer exists");
             }
 
@@ -499,6 +505,20 @@ internal sealed class EngineBridge
         return result;
     }
 
+    /// <summary>Runs one restore step; a failure becomes a warning instead of aborting the whole restore.</summary>
+    private static T? Try<T>(Func<T> step, string what, JsonArray warnings) where T : class
+    {
+        try { return step(); }
+        catch (Exception e)
+        {
+            var inner = e is TargetInvocationException { InnerException: { } ie } ? ie : e;
+            warnings.Add($"{what} could not be restored: {inner.GetType().Name}: {inner.Message}");
+            return null;
+        }
+    }
+
+    private static void Try(Action step, string what, JsonArray warnings) => Try<object>(() => { step(); return what; }, what, warnings);
+
     private static string? CurveKey(object? o) => (o as IFanCurveId)?.Name;
     private static string? SensorKey(object? o) => (o as ISensorId)?.Identifier;
 
@@ -506,6 +526,16 @@ internal sealed class EngineBridge
     internal static object? FindLive(IReadOnlyList<object> live, object snapshotTarget, string? key, Func<object?, string?> keyOf)
         => live.FirstOrDefault(o => ReferenceEquals(o, snapshotTarget))
            ?? (key is null ? null : live.FirstOrDefault(o => string.Equals(keyOf(o), key, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The kind to recreate a deleted curve with. FanControl's curve classes carry no type property, so it comes from the class name (GraphFanCurve → Graph).</summary>
+    internal static bool TryGetCurveKind(object curve, out FanCurveType kind) => TryParseKind(curve, "FanCurve", out kind);
+
+    /// <summary>The kind to recreate a deleted custom sensor with: its CustomSensorType property, else the class name (TimeAverageSensor → TimeAverage).</summary>
+    internal static bool TryGetSensorKind(object sensor, out CustomSensorType kind)
+    {
+        if (GetProperty(sensor, "CustomSensorType") is CustomSensorType k) { kind = k; return true; }
+        return TryParseKind(sensor, "Sensor", out kind);
+    }
 
     /// <summary>Maps an engine class name such as GraphFanCurve / TimeAverageSensor to its FanCurveType / CustomSensorType.</summary>
     internal static bool TryParseKind<TEnum>(object target, string suffix, out TEnum kind) where TEnum : struct, Enum
