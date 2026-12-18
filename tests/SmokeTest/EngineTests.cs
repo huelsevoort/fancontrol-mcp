@@ -1,0 +1,169 @@
+using System.Reflection;
+using System.Text.Json.Nodes;
+using FanControl.Domain;
+using FanControl.Domain.Engine;
+using FanControl.Domain.Interfaces;
+using FanControl.MCP.Engine;
+using FanControl.Serializable;
+using FanControl.Serializable.Interfaces;
+
+/// <summary>
+/// Runs FanControl's real engine (from FanControl.Library) offline: no hardware, the computer access layer,
+/// application state, clock and logger are inert stubs. Fan curves and custom sensors are fully functional,
+/// so restore points can be tested against the objects FanControl actually builds.
+/// </summary>
+static class EngineTests
+{
+    public static void Run(Action<string, bool, string> check)
+    {
+        var engine = new FanControlEngine(Stub.Of<IComputerAccessLayer>(), Stub.Of<IApplicationState>(), Stub.Of<IApplicationClock>(), Stub.Of<ILogger>());
+        // What FanControl does when a config is loaded or changes are discarded: rebuild every curve and sensor.
+        var load = typeof(FanControlEngine).GetMethod("Restore", BindingFlags.NonPublic | BindingFlags.Instance)
+                   ?? throw new InvalidOperationException("FanControlEngine.Restore not found");
+        var config = new SerializableFanControlConfig
+        {
+            CustomSensors =
+            [
+                new SerializableTimeAverageSensor { Identifier = "Time/CPU avg", NickName = "CPU avg", SelectedTime = 10, SelectedTempSource = new SerializableSensorId { Identifier = "/cpu/temp" } },
+                new SerializableTimeAverageSensor { Identifier = "Time/GPU avg", NickName = "GPU avg", SelectedTime = 5, SelectedTempSource = new SerializableSensorId { Identifier = "/gpu/temp" } },
+                new SerializableMixSensor { Identifier = "Mix/Hottest", NickName = "Hottest", SelectedMixFunction = SensorMixFunction.Max, SelectedSensors = [new SerializableSensorId { Identifier = "Time/CPU avg" }, new SerializableSensorId { Identifier = "Time/GPU avg" }] },
+            ],
+            FanCurves =
+            [
+                // The mix curve comes first on purpose: it references curves that are listed (and recreated) after it.
+                new SerializableMixFanCurve { Name = "Case mix", SelectedFanCurves = [new SerializableFanCurve { Name = "CPU" }, new SerializableFanCurve { Name = "GPU" }] },
+                new SerializableGraphFanCurve { Name = "CPU", SelectedTempSource = new SerializableSensorId { Identifier = "Time/CPU avg" } },
+                new SerializableLinearFanCurve { Name = "GPU", SelectedTempSource = new SerializableSensorId { Identifier = "Mix/Hottest" }, MinimumTemperature = 40, MaximumTemperature = 80, MinimumFanSpeed = 25, MaximumFanSpeed = 100 },
+                new SerializableAutoFanCurve { Name = "Radiator", SelectedTempSource = new SerializableSensorId { Identifier = "Time/CPU avg" }, MinFanSpeed = 30, MaxFanSpeed = 100, IdleTemperature = 35, LoadTemperature = 70, Step = 2, Deadband = 5 },
+            ],
+        };
+        load.Invoke(engine, [config]);
+        var bridge = new EngineBridge(engine);
+
+        string[] Curves() => engine.FanCurves.Cast<object>().Select(c => ((IFanCurveId)c).Name).Order().ToArray();
+        string[] Sensors() => engine.CustomSensors.Cast<object>().Select(s => ((ISensorId)s).Identifier).Order().ToArray();
+        object Curve(string name) => engine.FanCurves.Cast<object>().First(c => ((IFanCurveId)c).Name == name);
+
+        var auto = bridge.FanCurves().OfType<JsonObject>().First(c => c["name"]?.GetValue<string>() == "Radiator");
+        check("engine: Auto curve config keys", auto["config"]?["minFanSpeed"]?.GetValue<double>() == 30 && auto["config"]?["loadTemperature"]?.GetValue<double>() == 70, auto["config"]?.ToJsonString() ?? "");
+
+        bridge.CreateRestorePoint("before");
+        var oldCpu = Curve("CPU");
+        load.Invoke(engine, [config]);
+        check("engine: config load rebuilds curve objects", !ReferenceEquals(oldCpu, Curve("CPU")), "");
+
+        // After the reload: add a curve and a sensor, delete a curve and a sensor, change a curve.
+        engine.AddFanCurve(FanCurveType.Flat, "Added later");
+        engine.AddCustomSensor(CustomSensorType.Offset, "Added later");
+        engine.RemoveFanCurve((IFanCurveId)Curve("GPU"));
+        engine.RemoveCustomSensor(engine.CustomSensors.Cast<ISensorId>().First(s => s.Identifier == "Time/CPU avg"));
+        var radiator = (IConfigurable<IAutoFanCurveConfig>)Curve("Radiator");
+        radiator.UpdateConfig(new SerializableAutoFanCurve(radiator.Config) { MinFanSpeed = 0 });
+
+        var result = bridge.Restore(null);
+        check("restore after reload: snapshot curves kept", Curves().SequenceEqual(["Case mix", "CPU", "GPU", "Radiator"]), string.Join(", ", Curves()));
+        check("restore after reload: snapshot sensors kept", Sensors().SequenceEqual(["Mix/Hottest", "Time/CPU avg", "Time/GPU avg"]), string.Join(", ", Sensors()));
+        check("restore after reload: deleted curve recreated", Curve("GPU") is IConfigured<ILinearFanCurveConfig> gpu && gpu.Config.MinimumFanSpeed == 25 && gpu.Config.SelectedTempSource?.Identifier == "Mix/Hottest", result.ToJsonString());
+        check("restore after reload: deleted sensor recreated", engine.CustomSensors.Cast<object>().OfType<IConfigured<ITimeAverageSensorConfig>>().Any(s => s.Config.SelectedTime == 10 && s.Config.SelectedTempSource?.Identifier == "/cpu/temp"), "");
+        check("restore after reload: changed curve reverted", ((IConfigured<IAutoFanCurveConfig>)Curve("Radiator")).Config.MinFanSpeed == 30, "");
+        var mix = ((IConfigured<IMixFanCurveConfig>)Curve("Case mix")).Config.SelectedFanCurves.Select(c => c.Name).ToArray();
+        check("restore after reload: mix curve keeps its recreated inputs", mix.SequenceEqual(["CPU", "GPU"]), string.Join(", ", mix));
+        check("restore after reload: reports what was added and recreated",
+            result["removedFanCurves"]!.AsArray().Select(n => n!.GetValue<string>()).SequenceEqual(["Added later"])
+            && result["removedCustomSensors"]!.AsArray().Select(n => n!.GetValue<string>()).SequenceEqual(["Offset/Added later"])
+            && result["recreated"]?.AsArray().Count == 2 && result["warnings"] is null, result.ToJsonString());
+
+        OrderAndFailureTests(check, load);
+        KindTests(check);
+    }
+
+    /// <summary>
+    /// A mix sensor listed before the sensor it reads (the UI allows reordering), and a sensor whose source is
+    /// gone: FanControl's MixSensor throws from UpdateConfig when one of its sources does not exist.
+    /// One such item must not abort the restore halfway.
+    /// </summary>
+    private static void OrderAndFailureTests(Action<string, bool, string> check, MethodInfo load)
+    {
+        foreach (var broken in new[] { false, true })
+        {
+            var engine = new FanControlEngine(Stub.Of<IComputerAccessLayer>(), Stub.Of<IApplicationState>(), Stub.Of<IApplicationClock>(), Stub.Of<ILogger>());
+            List<ISensorConfig> sensors =
+            [
+                new SerializableMixSensor { Identifier = "Mix/Case", NickName = "Case", SelectedMixFunction = SensorMixFunction.Max, SelectedSensors = [new SerializableSensorId { Identifier = "Time/A" }, new SerializableSensorId { Identifier = "Time/B" }] },
+                new SerializableTimeAverageSensor { Identifier = "Time/A", NickName = "A", SelectedTime = 7, SelectedTempSource = new SerializableSensorId { Identifier = "/cpu/temp" } },
+                new SerializableTimeAverageSensor { Identifier = "Time/B", NickName = "B", SelectedTime = 9, SelectedTempSource = new SerializableSensorId { Identifier = "/gpu/temp" } },
+            ];
+            // A mix sensor with a source that no longer exists: FanControl's MixSensor then throws whenever one
+            // of its other sources changes.
+            if (broken) sensors.Add(new SerializableMixSensor { Identifier = "Mix/Broken", NickName = "Broken", SelectedMixFunction = SensorMixFunction.Max, SelectedSensors = [new SerializableSensorId { Identifier = "Time/A" }, new SerializableSensorId { Identifier = "/no/such/sensor" }] });
+            load.Invoke(engine, [new SerializableFanControlConfig
+            {
+                CustomSensors = sensors,
+                FanCurves = [new SerializableGraphFanCurve { Name = "Case", SelectedTempSource = new SerializableSensorId { Identifier = "Mix/Case" } }],
+            }]);
+            var bridge = new EngineBridge(engine);
+            bridge.CreateRestorePoint("order");
+            engine.RemoveCustomSensor(engine.CustomSensors.Cast<ISensorId>().First(s => s.Identifier == "Time/A"));
+            engine.RemoveFanCurve(engine.FanCurves.Cast<IFanCurveId>().First());
+
+            JsonObject? result = null;
+            var error = "";
+            try { result = bridge.Restore(null); }
+            catch (Exception e) { error = (e.InnerException ?? e).GetType().Name + ": " + (e.InnerException ?? e).Message; }
+            string[] ids = [.. engine.CustomSensors.Cast<ISensorId>().Select(s => s.Identifier).Order()];
+            var sourceRestored = engine.CustomSensors.Cast<object>().OfType<IConfigured<ITimeAverageSensorConfig>>().Any(s => s.Config.SelectedTime == 7);
+            var curveRestored = engine.FanCurves.Cast<IFanCurveId>().Any(c => c.Name == "Case");
+            if (!broken)
+            {
+                check("restore: mix sensor listed before its recreated source", result is not null && result["warnings"] is null && sourceRestored && curveRestored
+                    && ids.SequenceEqual(["Mix/Case", "Time/A", "Time/B"]), error + result?.ToJsonString());
+            }
+            else
+            {
+                check("restore: an item FanControl refuses does not abort the rest", result is not null && sourceRestored && curveRestored
+                    && ids.SequenceEqual(["Mix/Broken", "Mix/Case", "Time/A", "Time/B"]), error + string.Join(", ", ids));
+                check("restore: refused item reported as warning", result?["warnings"]?.AsArray().Count > 0, result?.ToJsonString() ?? error);
+            }
+        }
+    }
+
+    /// <summary>Every curve and custom sensor kind FanControl can create maps back to its kind (used to recreate deleted ones).</summary>
+    private static void KindTests(Action<string, bool, string> check)
+    {
+        var engine = new FanControlEngine(Stub.Of<IComputerAccessLayer>(), Stub.Of<IApplicationState>(), Stub.Of<IApplicationClock>(), Stub.Of<ILogger>());
+        var bad = new List<string>();
+        foreach (var kind in Enum.GetValues<FanCurveType>())
+        {
+            var curve = engine.AddFanCurve(kind, "kind " + kind);
+            if (!EngineBridge.TryGetCurveKind(curve, out var parsed) || parsed != kind) bad.Add($"{kind} -> {curve.GetType().Name}");
+        }
+        foreach (var kind in Enum.GetValues<CustomSensorType>())
+        {
+            var sensor = engine.AddCustomSensor(kind, "kind " + kind);
+            if (!EngineBridge.TryGetSensorKind(sensor, out var parsed) || parsed != kind) bad.Add($"{kind} -> {sensor.GetType().Name}");
+        }
+        check("restore: every curve and sensor kind can be recreated", bad.Count == 0, string.Join("; ", bad));
+
+        // The analyzer reads these keys from list_fan_curves.
+        var trigger = new EngineBridge(engine).FanCurves().OfType<JsonObject>().First(c => c["type"]?.GetValue<string>() == "TriggerFanCurve")["config"] as JsonObject;
+        check("engine: Trigger curve config keys", trigger?["idleFanSpeed"] is not null && trigger["loadFanSpeed"] is not null && trigger["loadTemperature"] is not null, trigger?.ToJsonString() ?? "");
+    }
+
+    /// <summary>Interface stub: void, default values, empty enumerables, no-op disposables.</summary>
+    public class Stub : DispatchProxy
+    {
+        public static T Of<T>() where T : class => Create<T, Stub>();
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            var type = method!.ReturnType;
+            if (type == typeof(void)) return null;
+            if (type == typeof(IDisposable)) return new Nothing();
+            if (type.IsValueType) return Activator.CreateInstance(type);
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>)) return Array.CreateInstance(type.GetGenericArguments()[0], 0);
+            return null;
+        }
+
+        private sealed class Nothing : IDisposable { public void Dispose() { } }
+    }
+}

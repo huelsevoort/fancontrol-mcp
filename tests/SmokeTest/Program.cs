@@ -1,4 +1,6 @@
-﻿using System.Net.Http.Headers;
+﻿using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using FanControl.MCP;
@@ -140,7 +142,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); RestoreMatchingTests(); MeasurementKeyTests(); HiddenPickTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -239,6 +241,8 @@ finally
 {
     plugin?.Close();
 }
+
+if (remote is null) await BindRetryTest();
 
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILED");
 return failures == 0 ? 0 : 1;
@@ -439,6 +443,8 @@ void AnalyzerTests()
           {"name":"Unused","type":"FlatFanCurve","config":{"percent":50}},
           {"name":"Auto floor","type":"AutoFanCurve","currentOutput":30,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":30,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Auto zero","type":"AutoFanCurve","currentOutput":0,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":0,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
+          {"name":"Trigger floor","type":"TriggerFanCurve","currentOutput":35,"config":{"selectedTempSource":"Time/CPU Avg.","idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
+          {"name":"Trigger no source","type":"TriggerFanCurve","config":{"idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
           {"name":"Gone source","type":"GraphFanCurve","config":{"points":[{"x":30,"y":30},{"x":80,"y":100}],"selectedTempSource":"/does/not/exist","hysteresisConfig":{"hysteresisValueUp":2,"hysteresisValueDown":2,"responseTimeUp":3,"responseTimeDown":3,"ignoreHysteresisAtLimits":true}}}
         ]
         """)!.AsArray();
@@ -449,7 +455,8 @@ void AnalyzerTests()
           {"id":"c/rad","name":"Radiator Top","enabled":true,"manualControl":false,"fanCurve":"Smooth","pairedFanSensorId":"f/3","stepUp":5,"stepDown":20,"start":20,"stop":25},
           {"id":"c/case","name":"Intake Front","enabled":true,"manualControl":false,"fanCurve":"Gone source","stepUp":8,"stepDown":4,"start":10,"stop":5},
           {"id":"c/cpu2","name":"CPU Fan 2","enabled":true,"manualControl":false,"fanCurve":"Auto floor","pairedFanSensorId":"f/5","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
-          {"id":"c/rad2","name":"Radiator Bottom","enabled":true,"manualControl":false,"fanCurve":"Auto zero","pairedFanSensorId":"f/6","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
+          {"id":"c/rad2","name":"Radiator Bottom","enabled":true,"manualControl":false,"fanCurve":"Auto zero","pairedFanSensorId":"f/6","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu3","name":"CPU Fan 3","enabled":true,"manualControl":false,"fanCurve":"Trigger floor","pairedFanSensorId":"f/7","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
         ]
         """)!.AsArray();
 
@@ -473,6 +480,8 @@ void AnalyzerTests()
     Check("analyzer: unused curve", HasCode("CURVE_UNUSED", "curve 'Unused'"));
     Check("analyzer: auto curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 2'"));
     Check("analyzer: auto curve at 0 % flagged", HasCode("ZERO_RPM_CRITICAL", "control 'Radiator Bottom'"));
+    Check("analyzer: trigger curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 3'"));
+    Check("analyzer: trigger curve without source", HasCode("SOURCE_NONE", "curve 'Trigger no source'"));
     Check("analyzer: critical first", result["findings"]![0]!["severity"]!.GetValue<string>() == "critical");
     if (failures > 0) Console.WriteLine(string.Join("\n", codes));
 }
@@ -545,10 +554,147 @@ void HiddenPickTests()
     Check("hidden: unknown item and kind refused", Throws("nope", null, "No control") && Throws("RAM", "pump", "'kind' must be"));
 }
 
+// FanControl refreshes plugins by closing them and loading again. A closed instance must free the port at once, and a
+// failed bind (port still taken, e.g. by another process) must be retried from Update() until it succeeds.
+async Task BindRetryTest()
+{
+    // A port of its own, so a smoke test running in parallel on 48699 cannot answer for this one.
+    var free = new TcpListener(IPAddress.Loopback, 0);
+    free.Start();
+    var port = ((IPEndPoint)free.LocalEndpoint).Port;
+    free.Stop();
+    var settingsPath = Path.Combine(AppContext.BaseDirectory, "FanControl.MCP.json");
+    var savedSettings = File.ReadAllText(settingsPath);
+    File.WriteAllText(settingsPath, $$"""{ "port": {{port}}, "virtualSensorCount": 2 }""");
+    try { await BindRetryOn(port); }
+    finally { File.WriteAllText(settingsPath, savedSettings); }
+}
+
+async Task BindRetryOn(int port)
+{
+    var root = $"http://127.0.0.1:{port}/";
+    using var probe = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+    async Task<bool> Serves()
+    {
+        try { return (await (await probe.GetAsync(root)).Content.ReadAsStringAsync()).StartsWith("FanControl MCP server"); }
+        catch { return false; }
+    }
+
+    var first = new McpPlugin();
+    first.Initialize();
+    first.Load(new Container());
+    var kept = await Serves(); // leaves a keep-alive connection open, like a connected client
+    first.Close();
+    var second = new McpPlugin();
+    second.Initialize();
+    second.Load(new Container());
+    Check("refresh: next instance binds right after Close, client connected", kept && await Serves());
+    second.Close();
+
+    var blocker = new TcpListener(IPAddress.Loopback, port);
+    blocker.Server.ExclusiveAddressUse = true;
+    blocker.Start();
+    var retry = new McpPlugin();
+    try
+    {
+        retry.Initialize();
+        retry.Load(new Container());
+        retry.Update();
+        Check("bind retry: port taken, not serving", !await Serves());
+        blocker.Stop();
+        var served = false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!served && sw.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            retry.Update();
+            served = await Serves();
+            if (!served) await Task.Delay(100);
+        }
+        Check("bind retry: serves once the port is free", served, $"{sw.Elapsed.TotalSeconds:0.0} s");
+        retry.Close();
+        retry.Update();
+        Check("bind retry: Update after Close does not start the server again", !await Serves());
+    }
+    finally
+    {
+        retry.Close();
+        blocker.Stop();
+    }
+}
+
+// save_config in service mode, on a config FanControl 286 saved this way: rename_item on two temperature sensors, then
+// save_config, left only __VERSION__ and FanControl, so FanControl lost its sensor settings (GPU library off, NVIDIA off)
+// and its window settings. FanControl's own ApplicationState is set up as its service sets it up: the engine registers
+// the "FanControl" section and nothing registers "Sensors" or "MainWindow", which belong to the desktop app.
+void SaveConfigTests()
+{
+    var dir = Directory.CreateTempSubdirectory("fcmcp-save-").FullName;
+    try
+    {
+        var path = Path.Combine(dir, "userConfig_final.json");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "service-mode-config.json"), path);
+        var before = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+
+        var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
+        Check("save_config: config folder", state.ChangeConfigFolder(dir));
+        var engine = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(path))["FanControl"]!;
+        using var registration = state.RegisterToConfig("FanControl", () => engine);
+        Check("save_config: config loads", state.Load("userConfig_final.json") && state.CurrentConfigFileName == "userConfig_final.json");
+        engine["TemperatureSensors"]![0]!["NickName"] = "NVMe M2A_CPU";
+        engine["TemperatureSensors"]![1]!["NickName"] = "NVMe M2D_SB";
+
+        Check("save_config: saved", FanControl.MCP.Engine.EngineBridge.SaveEngineSection(state));
+        var after = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Check("save_config: keeps Sensors", JsonNode.DeepEquals(after["Sensors"], before["Sensors"]), after["Sensors"]?.ToJsonString() ?? "missing");
+        Check("save_config: keeps MainWindow", JsonNode.DeepEquals(after["MainWindow"], before["MainWindow"]), after["MainWindow"]?.ToJsonString() ?? "missing");
+        Check("save_config: keeps __VERSION__", after["__VERSION__"]?.ToString() == "287");
+        var names = after["FanControl"]?["TemperatureSensors"]?.AsArray().Select(s => s?["NickName"]?.ToString()).ToList() ?? [];
+        Check("save_config: writes the engine's section", names.SequenceEqual(["NVMe M2A_CPU", "NVMe M2D_SB"]) && JsonNode.DeepEquals(after["FanControl"]?["FanCurves"], before["FanControl"]?["FanCurves"]), string.Join(", ", names));
+        // SavePartialConfig(key, fileName) would store the file name as the section's value (FanControl 286-288):
+        // the section must stay an object and no other file may appear.
+        Check("save_config: section stays an object, same file", after["FanControl"] is JsonObject && Directory.GetFiles(dir).Length == 1,
+            string.Join(", ", Directory.GetFiles(dir).Select(Path.GetFileName)));
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
+
+    // No config file yet (fresh install, or the file was deleted): FanControl writes every registered section,
+    // which is the engine's, so the save still produces a loadable config.
+    dir = Directory.CreateTempSubdirectory("fcmcp-save-new-").FullName;
+    try
+    {
+        var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
+        Check("save_config (no file): config folder", state.ChangeConfigFolder(dir));
+        var engine = new Newtonsoft.Json.Linq.JObject { ["Controls"] = new Newtonsoft.Json.Linq.JArray(), ["FanCurves"] = new Newtonsoft.Json.Linq.JArray() };
+        using var registration = state.RegisterToConfig("FanControl", () => engine);
+        Check("save_config (no file): saved", FanControl.MCP.Engine.EngineBridge.SaveEngineSection(state));
+        var path = Path.Combine(dir, state.CurrentConfigFileName);
+        var after = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path))?.AsObject() : null;
+        Check("save_config (no file): writes the engine's section", after?["FanControl"] is JsonObject && after["__VERSION__"]?.ToString() == "287",
+            after?.ToJsonString() ?? $"{state.CurrentConfigFileName} missing");
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
+}
+
 sealed record Keyed(string Key);
 enum TestKind { Graph, TimeAverage }
 sealed class GraphFanCurve;
 sealed class TimeAverageSensor;
+
+sealed class NullLogger : FanControl.Domain.ILogger
+{
+    public bool HasLog => false;
+    public event Action<string>? OnLog { add { } remove { } }
+    public event Action<string>? OnLogForUser { add { } remove { } }
+    public void Log(string message, bool showUser = false) => Console.WriteLine($"FanControl: {message}");
+    public void Log(Exception exception, string? context = null) => Console.WriteLine($"FanControl {context}: {exception}");
+    public void OpenLog() { }
+}
 
 sealed class Container : IPluginSensorsContainer
 {

@@ -67,7 +67,7 @@ internal static class SetupAnalyzer
                 else if (src.Kind == Kind.Virtual)
                     findings.Add(new("info", target, "SOURCE_VIRTUAL", $"Driven by the MCP virtual sensor '{src.Name}'.", "Make sure it is combined (Mix Max) with a real temperature curve so the fan still reacts to heat."));
             }
-            else if (type is "GraphFanCurve" or "LinearFanCurve" or "AutoFanCurve")
+            else if (type is "GraphFanCurve" or "LinearFanCurve" or "AutoFanCurve" or "TriggerFanCurve")
             {
                 findings.Add(new("critical", target, "SOURCE_NONE", "No temperature source selected.", "Select a source with update_fan_curve (temperature_source)."));
             }
@@ -109,6 +109,14 @@ internal static class SetupAnalyzer
                 minOut = Num(cfg, "minFanSpeed");
                 maxOut = Num(cfg, "maxFanSpeed");
                 fullAt = maxOut >= 99.5 ? Num(cfg, "loadTemperature") : null;
+            }
+            else if (type == "TriggerFanCurve")
+            {
+                // FanControl's "Trigger" curve switches between idleFanSpeed and loadFanSpeed at the two temperatures.
+                var idle = Num(cfg, "idleFanSpeed");
+                var load = Num(cfg, "loadFanSpeed");
+                if (idle is not null && load is not null) { minOut = Math.Min(idle.Value, load.Value); maxOut = Math.Max(idle.Value, load.Value); }
+                fullAt = load >= 99.5 ? Num(cfg, "loadTemperature") : null;
             }
             else if (type == "FlatFanCurve")
             {
