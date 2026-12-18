@@ -142,7 +142,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -541,6 +541,75 @@ async Task BindRetryOn(int port)
         retry.Close();
         blocker.Stop();
     }
+}
+
+// save_config in service mode, on a config FanControl 286 saved this way: rename_item on two temperature sensors, then
+// save_config, left only __VERSION__ and FanControl, so FanControl lost its sensor settings (GPU library off, NVIDIA off)
+// and its window settings. FanControl's own ApplicationState is set up as its service sets it up: the engine registers
+// the "FanControl" section and nothing registers "Sensors" or "MainWindow", which belong to the desktop app.
+void SaveConfigTests()
+{
+    var dir = Directory.CreateTempSubdirectory("fcmcp-save-").FullName;
+    try
+    {
+        var path = Path.Combine(dir, "userConfig_final.json");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "service-mode-config.json"), path);
+        var before = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+
+        var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
+        Check("save_config: config folder", state.ChangeConfigFolder(dir));
+        var engine = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(path))["FanControl"]!;
+        using var registration = state.RegisterToConfig("FanControl", () => engine);
+        Check("save_config: config loads", state.Load("userConfig_final.json") && state.CurrentConfigFileName == "userConfig_final.json");
+        engine["TemperatureSensors"]![0]!["NickName"] = "NVMe M2A_CPU";
+        engine["TemperatureSensors"]![1]!["NickName"] = "NVMe M2D_SB";
+
+        Check("save_config: saved", FanControl.MCP.Engine.EngineBridge.SaveEngineSection(state));
+        var after = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Check("save_config: keeps Sensors", JsonNode.DeepEquals(after["Sensors"], before["Sensors"]), after["Sensors"]?.ToJsonString() ?? "missing");
+        Check("save_config: keeps MainWindow", JsonNode.DeepEquals(after["MainWindow"], before["MainWindow"]), after["MainWindow"]?.ToJsonString() ?? "missing");
+        Check("save_config: keeps __VERSION__", after["__VERSION__"]?.ToString() == "287");
+        var names = after["FanControl"]?["TemperatureSensors"]?.AsArray().Select(s => s?["NickName"]?.ToString()).ToList() ?? [];
+        Check("save_config: writes the engine's section", names.SequenceEqual(["NVMe M2A_CPU", "NVMe M2D_SB"]) && JsonNode.DeepEquals(after["FanControl"]?["FanCurves"], before["FanControl"]?["FanCurves"]), string.Join(", ", names));
+        // SavePartialConfig(key, fileName) would store the file name as the section's value (FanControl 286-288):
+        // the section must stay an object and no other file may appear.
+        Check("save_config: section stays an object, same file", after["FanControl"] is JsonObject && Directory.GetFiles(dir).Length == 1,
+            string.Join(", ", Directory.GetFiles(dir).Select(Path.GetFileName)));
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
+
+    // No config file yet (fresh install, or the file was deleted): FanControl writes every registered section,
+    // which is the engine's, so the save still produces a loadable config.
+    dir = Directory.CreateTempSubdirectory("fcmcp-save-new-").FullName;
+    try
+    {
+        var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
+        Check("save_config (no file): config folder", state.ChangeConfigFolder(dir));
+        var engine = new Newtonsoft.Json.Linq.JObject { ["Controls"] = new Newtonsoft.Json.Linq.JArray(), ["FanCurves"] = new Newtonsoft.Json.Linq.JArray() };
+        using var registration = state.RegisterToConfig("FanControl", () => engine);
+        Check("save_config (no file): saved", FanControl.MCP.Engine.EngineBridge.SaveEngineSection(state));
+        var path = Path.Combine(dir, state.CurrentConfigFileName);
+        var after = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path))?.AsObject() : null;
+        Check("save_config (no file): writes the engine's section", after?["FanControl"] is JsonObject && after["__VERSION__"]?.ToString() == "287",
+            after?.ToJsonString() ?? $"{state.CurrentConfigFileName} missing");
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
+}
+
+sealed class NullLogger : FanControl.Domain.ILogger
+{
+    public bool HasLog => false;
+    public event Action<string>? OnLog { add { } remove { } }
+    public event Action<string>? OnLogForUser { add { } remove { } }
+    public void Log(string message, bool showUser = false) => Console.WriteLine($"FanControl: {message}");
+    public void Log(Exception exception, string? context = null) => Console.WriteLine($"FanControl {context}: {exception}");
+    public void OpenLog() { }
 }
 
 sealed class Container : IPluginSensorsContainer

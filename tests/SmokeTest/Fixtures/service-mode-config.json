@@ -1,0 +1,167 @@
+{
+  "__VERSION__": "287",
+  "FanControl": {
+    "Controls": [
+      {
+        "NickName": "CPU cooler front",
+        "Identifier": "/lpc/it8696e/control/0",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "CPU cooler (highest)"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/0"
+        },
+        "SelectedStart": 16,
+        "SelectedStop": 7,
+        "MinimumPercent": 0,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 8,
+        "SelectedCommandStepDown": 3,
+        "ManualControlValue": 50,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            294,
+            false
+          ],
+          [
+            20,
+            300,
+            false
+          ],
+          [
+            30,
+            444,
+            false
+          ],
+          [
+            40,
+            593,
+            false
+          ],
+          [
+            50,
+            738,
+            false
+          ],
+          [
+            60,
+            887,
+            false
+          ],
+          [
+            70,
+            1030,
+            false
+          ],
+          [
+            80,
+            1180,
+            false
+          ],
+          [
+            90,
+            1329,
+            false
+          ],
+          [
+            100,
+            1474,
+            false
+          ]
+        ]
+      }
+    ],
+    "CustomSensors": [],
+    "FanCurves": [
+      {
+        "Name": "CPU cooler from CPU",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "Time/CPU Core Average"
+        },
+        "Points": [
+          "50,25",
+          "70,32",
+          "80,42",
+          "86,55",
+          "90,75",
+          "92,100"
+        ],
+        "MaximumTemperature": 100,
+        "MinimumTemperature": 20,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 2,
+          "ResponseTimeDown": 10,
+          "HysteresisValueUp": 2,
+          "HysteresisValueDown": 3,
+          "IgnoreHysteresisAtLimits": true
+        }
+      }
+    ],
+    "FanSensors": [],
+    "TemperatureSensors": [
+      {
+        "Identifier": "/nvme/0/temperature/0",
+        "IsHidden": false,
+        "NickName": "NVMe 0"
+      },
+      {
+        "Identifier": "/nvme/1/temperature/0",
+        "IsHidden": false,
+        "NickName": "NVMe 1"
+      }
+    ]
+  },
+  "Sensors": {
+    "AdlxWrapperSettings": {
+      "Enabled": false
+    },
+    "DisabledPlugins": [],
+    "DisableStorageSensors": false,
+    "LibreHardwareMonitorSettings": {
+      "Controller": true,
+      "CPU": true,
+      "EmbeddedEC": true,
+      "ExcludeUsbStorage": false,
+      "GPU": false,
+      "Memory": true,
+      "Motherboard": true,
+      "PowerMonitor": true,
+      "PSU": false,
+      "Storage": true,
+      "StorageUpdateInterval": "00:01:00",
+      "ZeroRPMOverride": false
+    },
+    "NvAPIWrapperSettings": {
+      "Enabled": false,
+      "ZeroRPMOverride": false
+    }
+  },
+  "MainWindow": {
+    "Fahrenheit": false,
+    "HideCalibration": true,
+    "HideFanSpeedCards": true,
+    "HorizontalUIOrientation": false,
+    "PrimaryColor": "#FF607D8B",
+    "SecondaryColor": "#FFAEEA00",
+    "SelectedTheme": "",
+    "ShowHiddenCards": false,
+    "SyncThemeWithWindows": true,
+    "SyncTrayIconColorWithWindows": true,
+    "TrayIconColor": null,
+    "TrayIcons": []
+  }
+}
