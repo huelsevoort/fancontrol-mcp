@@ -241,7 +241,7 @@ internal static class FanControlTools
                 }, Destructive: true),
 
             new McpTool("save_config", "Save configuration",
-                "Writes the current in-memory state (including manual speeds set via MCP) to the active configuration file.",
+                "Writes the current in-memory fan configuration (controls, fan curves, custom sensors, sensor names, including manual speeds set via MCP) to the active configuration file. FanControl's window and hardware-library settings in that file are kept as they are.",
                 Schema.Object(), ReadOnly: false,
                 _ =>
                 {

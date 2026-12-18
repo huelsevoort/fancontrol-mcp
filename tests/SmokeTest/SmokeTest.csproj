@@ -23,7 +23,16 @@
       <HintPath>$(FanControlDir)\FanControl.Library.dll</HintPath>
       <Private>true</Private>
     </Reference>
+    <!-- FanControl's ApplicationState (save_config tests) takes Newtonsoft settings: FanControl's own copy. -->
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(FanControlDir)\Newtonsoft.Json.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
