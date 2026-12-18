@@ -1,4 +1,6 @@
-﻿using System.Net.Http.Headers;
+﻿using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using FanControl.MCP;
@@ -240,6 +242,8 @@ finally
     plugin?.Close();
 }
 
+if (remote is null) await BindRetryTest();
+
 Console.WriteLine(failures == 0 ? "\nALL PASSED" : $"\n{failures} FAILED");
 return failures == 0 ? 0 : 1;
 
@@ -469,6 +473,74 @@ void AnalyzerTests()
     Check("analyzer: unused curve", HasCode("CURVE_UNUSED", "curve 'Unused'"));
     Check("analyzer: critical first", result["findings"]![0]!["severity"]!.GetValue<string>() == "critical");
     if (failures > 0) Console.WriteLine(string.Join("\n", codes));
+}
+
+// FanControl refreshes plugins by closing them and loading again. A closed instance must free the port at once, and a
+// failed bind (port still taken, e.g. by another process) must be retried from Update() until it succeeds.
+async Task BindRetryTest()
+{
+    // A port of its own, so a smoke test running in parallel on 48699 cannot answer for this one.
+    var free = new TcpListener(IPAddress.Loopback, 0);
+    free.Start();
+    var port = ((IPEndPoint)free.LocalEndpoint).Port;
+    free.Stop();
+    var settingsPath = Path.Combine(AppContext.BaseDirectory, "FanControl.MCP.json");
+    var savedSettings = File.ReadAllText(settingsPath);
+    File.WriteAllText(settingsPath, $$"""{ "port": {{port}}, "virtualSensorCount": 2 }""");
+    try { await BindRetryOn(port); }
+    finally { File.WriteAllText(settingsPath, savedSettings); }
+}
+
+async Task BindRetryOn(int port)
+{
+    var root = $"http://127.0.0.1:{port}/";
+    using var probe = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+    async Task<bool> Serves()
+    {
+        try { return (await (await probe.GetAsync(root)).Content.ReadAsStringAsync()).StartsWith("FanControl MCP server"); }
+        catch { return false; }
+    }
+
+    var first = new McpPlugin();
+    first.Initialize();
+    first.Load(new Container());
+    var kept = await Serves(); // leaves a keep-alive connection open, like a connected client
+    first.Close();
+    var second = new McpPlugin();
+    second.Initialize();
+    second.Load(new Container());
+    Check("refresh: next instance binds right after Close, client connected", kept && await Serves());
+    second.Close();
+
+    var blocker = new TcpListener(IPAddress.Loopback, port);
+    blocker.Server.ExclusiveAddressUse = true;
+    blocker.Start();
+    var retry = new McpPlugin();
+    try
+    {
+        retry.Initialize();
+        retry.Load(new Container());
+        retry.Update();
+        Check("bind retry: port taken, not serving", !await Serves());
+        blocker.Stop();
+        var served = false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!served && sw.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            retry.Update();
+            served = await Serves();
+            if (!served) await Task.Delay(100);
+        }
+        Check("bind retry: serves once the port is free", served, $"{sw.Elapsed.TotalSeconds:0.0} s");
+        retry.Close();
+        retry.Update();
+        Check("bind retry: Update after Close does not start the server again", !await Serves());
+    }
+    finally
+    {
+        retry.Close();
+        blocker.Stop();
+    }
 }
 
 sealed class Container : IPluginSensorsContainer

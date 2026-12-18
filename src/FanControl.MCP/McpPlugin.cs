@@ -24,6 +24,7 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
     private DateTime _nextStartAttemptUtc = DateTime.MinValue;
     private TimeSpan _startRetryDelay = TimeSpan.FromSeconds(2);
     private string? _lastStartError;
+    private volatile bool _loaded;
 
     public McpPlugin(IPluginLogger logger)
     {
@@ -55,25 +56,25 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
     {
         if (_settings is null) Initialize();
         container.TempSensors.AddRange(_virtualSensors);
+        _loaded = true;
         StartServer();
     }
 
     public void Update()
     {
         // Values are read live from the engine on request. The only background work is retrying a failed
-        // bind: on a refresh FanControl may construct the new plugin instance before the previous one is
-        // closed, so the first StartServer() can hit "address already in use" on the fixed port.
-        lock (_sync)
-        {
-            if (_server is null && _settings is not null && DateTime.UtcNow >= _nextStartAttemptUtc)
-                StartServer();
-        }
+        // bind ("address already in use" while another process, such as a second or hung FanControl, still
+        // holds the fixed port). FanControl calls Update() every tick from its control loop, so the check
+        // that usually ends here takes no lock; StartServer() checks again under the lock.
+        if (!_loaded || _server is not null || DateTime.UtcNow < _nextStartAttemptUtc) return;
+        StartServer();
     }
 
     public void Close()
     {
         lock (_sync)
         {
+            _loaded = false;
             _server?.Dispose();
             _server = null;
             _wizard?.Recorder.Dispose();
@@ -125,17 +126,21 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
     {
         lock (_sync)
         {
-            if (_server is not null || _settings is null) return;
-            var version = typeof(McpPlugin).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
-            var dir = Path.GetDirectoryName(typeof(McpPlugin).Assembly.Location) ?? AppContext.BaseDirectory;
-            _wizard = new WizardContext(new SystemProfile(dir), new MeasurementRecorder(() => ((IEngineProvider)this).TryGetEngine(out _), Log));
-            var tools = FanControlTools.Create(this, _settings, _virtualSensors).Concat(WizardTools.Create(this, _settings, _wizard));
-            var protocol = new McpProtocol(tools, "fancontrol-mcp", version, FanControlTools.Instructions, Log,
-                TuningSkill.Resources.Append(WizardTools.UiResource), TuningSkill.Prompts);
-            var server = new HttpServer(_settings.BindAddress, _settings.Port, _settings.AuthToken, protocol, Log);
+            if (!_loaded || _server is not null || _settings is null) return;
+            WizardContext? wizard = null;
+            HttpServer? server = null;
             try
             {
+                // Built on every attempt and kept only on success, so a failed attempt leaves nothing behind.
+                var version = typeof(McpPlugin).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+                var dir = Path.GetDirectoryName(typeof(McpPlugin).Assembly.Location) ?? AppContext.BaseDirectory;
+                wizard = new WizardContext(new SystemProfile(dir), new MeasurementRecorder(() => ((IEngineProvider)this).TryGetEngine(out _), Log));
+                var tools = FanControlTools.Create(this, _settings, _virtualSensors).Concat(WizardTools.Create(this, _settings, wizard));
+                var protocol = new McpProtocol(tools, "fancontrol-mcp", version, FanControlTools.Instructions, Log,
+                    TuningSkill.Resources.Append(WizardTools.UiResource), TuningSkill.Prompts);
+                server = new HttpServer(_settings.BindAddress, _settings.Port, _settings.AuthToken, protocol, Log);
                 server.Start();
+                _wizard = wizard;
                 _server = server;
                 _startRetryDelay = TimeSpan.FromSeconds(2);
                 _lastStartError = null;
@@ -143,7 +148,10 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
             }
             catch (Exception e)
             {
-                server.Dispose();
+                // Never let this escape: from Update() an exception would count as a failing backend, and
+                // FanControl closes and drops a backend that keeps failing, virtual sensors included.
+                server?.Dispose();
+                wizard?.Recorder.Dispose();
                 if (!string.Equals(_lastStartError, e.Message, StringComparison.Ordinal))
                 {
                     Log($"Could not start MCP server on {_settings.BindAddress}:{_settings.Port}: {e.Message} (will retry)");
