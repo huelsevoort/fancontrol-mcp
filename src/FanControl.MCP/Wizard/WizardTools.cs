@@ -200,17 +200,23 @@ internal static class WizardTools
         yield return new McpTool("start_measurement", "Start measurement",
             "Starts recording temperatures, fan RPM, control %, CPU/GPU load, clocks and power every few seconds while the user runs a real workload (game, render). " +
             "Label phases with mark_phase when you change settings (A/B test), read results with get_measurement_summary. " +
-            "With guard=true (default) a restore point is created and automatically restored if CPU or GPU reach their alarm temperature.",
+            "With guard=true (default) a restore point is created and automatically restored if CPU or GPU reach their alarm temperature. " +
+            "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'.",
             Schema.Object(
                 ("phase", Schema.String("Label of the first phase, e.g. 'A baseline'."), false),
                 ("interval_seconds", Schema.Integer("Sampling interval (default 5).", 2, 60), false),
                 ("max_minutes", Schema.Integer("Stops automatically after this (default 60).", 1, 180), false),
                 ("guard", Schema.Boolean("Auto-restore when a limit is reached (default true)."), false),
                 ("cpu_max", Schema.Number("Guard CPU limit in °C (default: detected alarm temperature)."), false),
-                ("gpu_max", Schema.Number("Guard GPU limit in °C (default: detected alarm temperature)."), false)),
+                ("gpu_max", Schema.Number("Guard GPU limit in °C (default: detected alarm temperature)."), false),
+                ("temperature_sensors", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
+                    ["description"] = "Temperature sensor ids to record besides CPU and GPU (see list_temperatures with include_hidden). Default: every sensor a fan curve reads.",
+                }, false)),
             ReadOnly: false,
             a => ctx.Recorder.Start(Arg.OptString(a, "phase") ?? "A baseline", Arg.OptIntOrNull(a, "interval_seconds") ?? 5, Arg.OptIntOrNull(a, "max_minutes") ?? 60,
-                Arg.OptFloat(a, "cpu_max"), Arg.OptFloat(a, "gpu_max"), Arg.OptBool(a, "guard") ?? true), Idempotent: false);
+                Arg.OptFloat(a, "cpu_max"), Arg.OptFloat(a, "gpu_max"), Arg.OptBool(a, "guard") ?? true, SensorList(a)), Idempotent: false);
 
         yield return new McpTool("mark_phase", "Mark measurement phase",
             "Starts a new labelled phase in the running measurement (call right after changing fan settings).",
@@ -224,6 +230,14 @@ internal static class WizardTools
             "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running.",
             Schema.Object(("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false)),
             ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45));
+    }
+
+    private static List<string>? SensorList(JsonObject a)
+    {
+        if (a["temperature_sensors"] is null) return null;
+        if (a["temperature_sensors"] is not JsonArray arr) throw new ToolException("'temperature_sensors' must be an array of sensor ids.");
+        return arr.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s
+            : throw new ToolException("'temperature_sensors' must contain sensor id strings.")).ToList();
     }
 
     private static IEnumerable<string> ProcessNames()
