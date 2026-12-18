@@ -75,7 +75,49 @@ static class EngineTests
 
         OrderAndFailureTests(check, load);
         KindTests(check);
+        HiddenTests(check, load);
     }
+
+    /// <summary>set_hidden on the real engine: curves (incl. Auto) and custom sensors, undone by a restore point.</summary>
+    private static void HiddenTests(Action<string, bool, string> check, MethodInfo load)
+    {
+        var engine = new FanControlEngine(Stub.Of<IComputerAccessLayer>(), Stub.Of<IApplicationState>(), Stub.Of<IApplicationClock>(), Stub.Of<ILogger>());
+        load.Invoke(engine, [new SerializableFanControlConfig
+        {
+            CustomSensors = [new SerializableTimeAverageSensor { Identifier = "Time/CPU avg", NickName = "CPU avg", SelectedTime = 10, SelectedTempSource = new SerializableSensorId { Identifier = "/cpu/temp" } }],
+            FanCurves =
+            [
+                new SerializableGraphFanCurve { Name = "CPU", SelectedTempSource = new SerializableSensorId { Identifier = "Time/CPU avg" } },
+                new SerializableAutoFanCurve { Name = "Radiator", SelectedTempSource = new SerializableSensorId { Identifier = "Time/CPU avg" }, MinFanSpeed = 30, MaxFanSpeed = 100, IdleTemperature = 35, LoadTemperature = 70, Step = 2, Deadband = 5 },
+                new SerializableFlatFanCurve { Name = "Flat", Percent = 40 },
+            ],
+        }]);
+        var bridge = new EngineBridge(engine);
+        bool Hidden(object o) => GetConfig(o) is IHidden { IsHidden: true };
+        object Curve(string n) => engine.FanCurves.Cast<object>().First(c => ((IFanCurveId)c).Name == n);
+        object Sensor() => engine.CustomSensors.Cast<object>().First();
+
+        bridge.CreateRestorePoint("visible");
+        bridge.SetHidden("CPU", true, null);
+        bridge.SetHidden("Radiator", true, "curve");
+        bridge.SetHidden("Time/CPU avg", true, null);
+        var auto = ((IConfigured<IAutoFanCurveConfig>)Curve("Radiator")).Config;
+        check("set_hidden: graph curve, Auto curve and custom sensor hidden", Hidden(Curve("CPU")) && Hidden(Curve("Radiator")) && Hidden(Sensor()), "");
+        check("set_hidden: other settings kept", auto.MinFanSpeed == 30 && auto.LoadTemperature == 70
+            && ((IConfigured<ITimeAverageSensorConfig>)Sensor()).Config.SelectedTime == 10, "");
+        check("set_hidden: hidden items listed only with include_hidden",
+            bridge.Temperatures(false).OfType<JsonObject>().All(t => t["id"]?.GetValue<string>() != "Time/CPU avg")
+            && bridge.Temperatures(true).OfType<JsonObject>().Any(t => t["id"]?.GetValue<string>() == "Time/CPU avg" && t["hidden"]?.GetValue<bool>() == true), "");
+
+        var refused = "";
+        try { bridge.SetHidden("Flat", true, null); } catch (FanControl.MCP.Mcp.ToolException e) { refused = e.Message; }
+        check("set_hidden: unsupported curve type refused, not changed", refused.Contains("cannot be changed") && !Hidden(Curve("Flat")), refused);
+
+        bridge.Restore(null);
+        check("set_hidden: restore point shows them again", !Hidden(Curve("CPU")) && !Hidden(Curve("Radiator")) && !Hidden(Sensor()), "");
+    }
+
+    private static object? GetConfig(object o) => o.GetType().GetProperty("Config")?.GetValue(o);
 
     /// <summary>
     /// A mix sensor listed before the sensor it reads (the UI allows reordering), and a sensor whose source is

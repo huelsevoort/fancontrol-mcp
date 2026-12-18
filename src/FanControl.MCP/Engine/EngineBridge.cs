@@ -608,7 +608,7 @@ internal sealed class EngineBridge
         var copy = itemKind != "curve" && isHardware ? CloneHardware(config) : Clone(config);
         var prop = copy?.GetType().GetProperty("IsHidden");
         if (copy is null || ReferenceEquals(copy, config) || prop is not { CanWrite: true })
-            throw new ToolException($"The hidden flag of {itemKind} '{keyed[index].Id}' cannot be changed in this FanControl version.");
+            throw new ToolException($"The hidden flag of {itemKind} '{keyed[index].Id}' ({target.GetType().Name}) cannot be changed by the plugin; hide or show it in the FanControl UI.");
         prop.SetValue(copy, hidden);
         OnFanControlThread(() => { ApplyConfig(target, copy); return true; });
         return new JsonObject { ["kind"] = itemKind, ["id"] = keyed[index].Id, ["name"] = keyed[index].Names[0], ["hidden"] = hidden };
@@ -640,6 +640,8 @@ internal sealed class EngineBridge
         IGraphFanCurveConfig c => new SerializableGraphFanCurve(c),
         ILinearFanCurveConfig c => new SerializableLinearFanCurve(c),
         IMixFanCurveConfig c => new SerializableMixFanCurve(c),
+        IAutoFanCurveConfig c => new SerializableAutoFanCurve(c),
+        ITriggerFanCurveConfig c => new SerializableTriggerFanCurve(c),
         ITimeAverageSensorConfig c => new SerializableTimeAverageSensor(c),
         IMixSensorConfig c => new SerializableMixSensor(c),
         IOffsetSensorConfig c => new SerializableOffsetSensor(c),
