@@ -26,3 +26,19 @@ during review, rewrite the body so it describes the PR as it is now.
 
 Every issue, PR and comment you write says that an AI wrote it: the PR's AI use section, elsewhere a closing line naming
 the assistant and model.
+
+## Agent skills
+
+Matt Pocock's skills, checked in under `.agents/skills/` and `.claude/skills/`; see [docs/development.md](docs/development.md#agent-skills).
+
+### Issue tracker
+
+GitHub Issues in `huelsevoort/fancontrol-mcp`, via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles, each label named after its role. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: glossary in `docs/glossary.md`, ADRs in `docs/adr/`. See `docs/agents/domain.md`.

@@ -16,6 +16,21 @@ Release builds reference the oldest supported FanControl, so the DLL loads on ev
 
 `tools/fan-logger.ps1` and `tools/summarize-log.ps1` log and summarise temperatures, fans, load and clocks to CSV outside of MCP.
 
+## Agent skills
+
+Issue, triage and spec work uses Matt Pocock's [skills](https://github.com/mattpocock/skills), checked into the repo so every
+assistant finds them without an install: `.agents/skills/` for Codex, Cursor, GitHub Copilot, Gemini CLI and OpenCode,
+`.claude/skills/` (an identical copy) for Claude Code. Their settings for this repo are in `docs/agents/`. Don't also install
+the plugin or a global copy, or every skill shows up twice. The files are upstream's: change them upstream, not here.
+
+`skills-lock.json` records the upstream commit. To update both copies to upstream's latest:
+
+```bash
+npx skills@latest update -p -y
+```
+
+Re-run `/setup-matt-pocock-skills` only to change the issue tracker, labels or domain-doc layout.
+
 ## Layout
 
 ```
