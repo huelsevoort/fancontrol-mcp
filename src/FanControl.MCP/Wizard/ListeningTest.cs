@@ -190,7 +190,6 @@ internal static class ListeningTest
     public static JsonObject Run(WizardContext ctx, IListeningEngine engine, JsonObject detection, string action, string? controlRef, IEnumerable<int>? speeds,
         string? rating, int settleSeconds, string lang, int minimumManualPercent = 0, Func<DateTime>? now = null, bool startGuardTimer = true, McpCallContext? call = null)
     {
-        string S(string en, string de) => Loc.Say(lang, en, de);
         now ??= () => DateTime.UtcNow;
         Session? current;
         lock (ctx.ListeningGate) current = ctx.Listening;

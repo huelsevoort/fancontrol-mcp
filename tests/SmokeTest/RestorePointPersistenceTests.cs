@@ -105,7 +105,7 @@ static class RestorePointPersistenceTests
                      .Zip(rp.Controls.Concat(rp.Curves).Concat(rp.Sensors).Concat(rp.HardwareSensors)))
         {
             if (before.Config!.GetType() != after.Config?.GetType() || before.Key != after.Key || before.Kind != after.Kind || after.Target is not null)
-                bad.Add($"{before.Key}: {after.Config.GetType().Name} {after.Key} {after.Kind}");
+                bad.Add($"{before.Key}: {after.Config?.GetType().Name ?? "unreadable"} {after.Key} {after.Kind}");
             else if (after.Config is null || !JToken.DeepEquals(JToken.FromObject(before.Config!, serializer), JToken.FromObject(after.Config, serializer)))
                 bad.Add($"{before.Key}: {(after.Config is null ? "unreadable" : JToken.FromObject(after.Config, serializer).ToString(Formatting.None))}");
         }
@@ -113,13 +113,17 @@ static class RestorePointPersistenceTests
         check($"restore points file ({what}): every config kind round-trips unchanged",
             bad.Count == 0 && rp.Controls.Count + rp.Curves.Count + rp.Sensors.Count + rp.HardwareSensors.Count == count, string.Join("; ", bad));
 
-        var graph = (IGraphFanCurveConfig)rp.Curves[0].Config;
-        var c = (SerializableControlConfig)rp.Controls[0].Config;
+        if (rp.Curves[0].Config is not IGraphFanCurveConfig graph || rp.Controls[0].Config is not SerializableControlConfig c
+            || rp.Sensors[1].Config is not IMixSensorConfig mix)
+        {
+            check($"restore points file ({what}): nested values (points, hysteresis, paired sensor, curve reference)", false, "a config did not read back");
+            return;
+        }
         check($"restore points file ({what}): nested values (points, hysteresis, paired sensor, curve reference)",
             graph.Points.Count == 3 && graph.Points[1] == new Point(70.5, 55.25) && graph.HysteresisConfig.HysteresisValueDown == 3.5 && graph.HysteresisConfig.ResponseTimeDown == 8
             && graph.SelectedTempSource?.Identifier == "/cpu/temp" && graph.IsHidden
             && PairedFanId(c) == "/lpc/fan/1" && c.SelectedFanCurve?.Name == "Case mix" && c.ManualControlValue == 55 && c.SelectedCommandStepUp == 8 && c.SelectedCommandStepDown == 4
-            && ((IMixSensorConfig)rp.Sensors[1].Config).SelectedSensors.Select(s => s.Identifier).SequenceEqual(["Time/CPU avg", "/gpu/temp"]), "");
+            && mix.SelectedSensors.Select(s => s.Identifier).SequenceEqual(["Time/CPU avg", "/gpu/temp"]), "");
     }
 
     // V289 changed PairedFanSensor from ISensorId to IPairedFanSensorConfig (Identifier + Mode); set and read it either way.

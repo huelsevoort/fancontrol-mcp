@@ -5,7 +5,8 @@
 .DESCRIPTION
     Release DLLs are built against the oldest supported FanControl, V257 (see README, Compatibility). By default this script
     does the same: it builds against V257, puts the official .NET 10 ZIP of the target version over the test output, as
-    FanControl's own assemblies win inside FanControl, and runs the SmokeTest without a running FanControl.
+    FanControl's own assemblies win inside FanControl, and runs the SmokeTest without a running FanControl. Compiler warnings
+    fail the build.
 
 .PARAMETER FanControl
     Version to test on: a number such as 289, or "latest" for the newest FanControl release.
@@ -71,7 +72,8 @@ if ($NoBuild) {
     $BuildAgainst = Resolve-Version $BuildAgainst
     $buildFc = Get-FanControl $BuildAgainst
     Remove-Item $build -Recurse -Force -ErrorAction SilentlyContinue
-    dotnet build (Join-Path $repo 'tests\SmokeTest') -c Release "-p:FanControlDir=$buildFc" -o $build
+    # Compiler warnings fail the build here (and so in CI); a plain dotnet build, as install.ps1 does on a user's PC, only warns.
+    dotnet build (Join-Path $repo 'tests\SmokeTest') -c Release "-p:FanControlDir=$buildFc" -p:TreatWarningsAsErrors=true -o $build
     if ($LASTEXITCODE) { throw "Build against FanControl V$BuildAgainst failed." }
     $built = "V$BuildAgainst"
 }

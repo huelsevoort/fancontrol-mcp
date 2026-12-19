@@ -15,7 +15,9 @@ Release builds reference the oldest supported FanControl, so the DLL loads on ev
 `FanControlDir` and the `FANCONTROL_DIR` environment variable of the SmokeTest at its unpacked ZIP.
 
 `tools/test-compat.ps1` does both in one step, without an installed FanControl: it downloads the ZIPs into `.compat/`, builds
-against V257 and runs the SmokeTest unchanged on the version you name.
+against V257 and runs the SmokeTest unchanged on the version you name. It builds with compiler warnings as errors, so a
+warning fails CI; a plain `dotnet build` (and `install.ps1` on a user's PC) only warns, so a newer FanControl's deprecations
+never stop an install.
 
 ```powershell
 ./tools/test-compat.ps1 -FanControl 289       # or 257, or latest
