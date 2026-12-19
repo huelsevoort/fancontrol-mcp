@@ -141,7 +141,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
 | Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
 | Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `analyze_fan_setup` |
-| Configs | `load_config`, `save_config` |
+| Configs | `load_config`, `save_config` (optional `name` saves as a new config file, which becomes the active one; `overwrite` to replace) |
 | Knowledge | `get_fan_curve_guide` |
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.

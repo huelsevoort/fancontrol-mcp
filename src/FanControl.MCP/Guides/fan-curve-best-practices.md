@@ -133,4 +133,6 @@ Validated example (Ryzen 5 9600X + RTX 2070, Battlefield 6): CPU fan −40 %, ca
 ## 9. Profiles
 
 Separate FanControl configurations (Silent / Balanced / Performance) beat one compromise; `list_configs` / `load_config` switch them.
+Keep states with `save_config(name)` (e.g. `Silent`, `Balanced`) and change curves with `update_fan_curve` instead of creating numbered
+copies of curves ("CPU 2", "CPU 3"); the saved file becomes the active configuration, the previous file stays as it was.
 The plugin's virtual sensors ("MCP Virtual N") can act as an assistant-controlled boost input inside a Mix (Max) curve.

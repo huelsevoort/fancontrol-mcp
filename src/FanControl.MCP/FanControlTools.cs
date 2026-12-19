@@ -244,7 +244,7 @@ internal static class FanControlTools
                 }, Destructive: true),
 
             new McpTool("list_configs", "List configurations",
-                "Lists the FanControl configuration files (profiles) and marks the active one.",
+                "Lists the FanControl configuration files (profiles) and marks the active one. save_config with a name creates a new one.",
                 Schema.Object(), ReadOnly: true,
                 _ => new JsonObject { ["configs"] = Engine().Configs() }),
 
@@ -259,12 +259,16 @@ internal static class FanControlTools
                 }, Destructive: true),
 
             new McpTool("save_config", "Save configuration",
-                "Writes the current in-memory fan configuration (controls, fan curves, custom sensors, sensor names, including manual speeds set via MCP) to the active configuration file. FanControl's window and hardware-library settings in that file are kept as they are.",
-                Schema.Object(), ReadOnly: false,
-                _ =>
+                "Writes the current in-memory fan configuration (controls, fan curves, custom sensors, sensor names, including manual speeds set via MCP) to the active configuration file. FanControl's window and hardware-library settings in that file are kept as they are. "
+                + "With 'name' it saves as a new configuration file in FanControl's config folder instead (e.g. 'Silent' -> 'Silent.json'), copying the window and hardware-library settings from the active file, and that new file becomes the active configuration (like FanControl's own 'Save as'); the previously active file stays unchanged on disk. An existing file is only replaced with overwrite: true.",
+                Schema.Object(
+                    ("name", Schema.String("Optional file name to save as, without folders, e.g. 'Silent' or 'Silent.json'. Omit to save to the active file."), false),
+                    ("overwrite", Schema.Boolean("Replace an existing configuration file of that name. Default false."), false)),
+                ReadOnly: false,
+                a =>
                 {
                     RequireWrite();
-                    return Engine().SaveConfig();
+                    return Engine().SaveConfig(Arg.OptString(a, "name"), Arg.Bool(a, "overwrite"));
                 }, Destructive: true),
 
             new McpTool("get_fan_curve_guide", "Fan curve best practices",
