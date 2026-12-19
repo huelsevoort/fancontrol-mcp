@@ -176,13 +176,20 @@ internal sealed class EngineBridge
         return new JsonObject { ["loaded"] = match };
     }
 
-    public JsonObject SaveConfig()
+    public JsonObject SaveConfig(string? name = null, bool overwrite = false)
     {
         var state = _state ?? throw new InvalidOperationException("Configuration management is not available in this FanControl version.");
-        var file = state.CurrentConfigFileName;
-        var ok = OnFanControlThread(() => SaveEngineSection(state));
-        if (!ok) throw new ToolException($"FanControl could not save '{file}'.");
-        return new JsonObject { ["saved"] = file };
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            var file = state.CurrentConfigFileName;
+            var ok = OnFanControlThread(() => SaveEngineSection(state));
+            if (!ok) throw new ToolException($"FanControl could not save '{file}'.");
+            return new JsonObject { ["saved"] = file };
+        }
+
+        var previous = state.CurrentConfigFileName;
+        var saved = OnFanControlThread(() => SaveEngineSectionAs(state, name, overwrite));
+        return new JsonObject { ["saved"] = saved, ["active"] = state.CurrentConfigFileName, ["previous"] = previous };
     }
 
     /// <summary>
@@ -195,6 +202,44 @@ internal sealed class EngineBridge
     /// If the file does not exist yet, FanControl writes every registered section instead, as SaveAllConfig did.
     /// </summary>
     internal static bool SaveEngineSection(IApplicationState state) => state.SavePartialConfig("FanControl");
+
+    /// <summary>
+    /// "Save as": writes the engine's section into a new config file in the config folder and makes that file the active
+    /// configuration, as FanControl's own save-as does. OverrideAndSavePartialConfig copies the other sections (Sensors,
+    /// MainWindow, __VERSION__) from the active file, puts the given value under the key and switches the current file to
+    /// the new name (checked against FanControl V289 in the SmokeTest). The value is what the engine registered for its
+    /// section, read from ApplicationState's registrations: IApplicationState has no getter for it. Saving under the
+    /// active file's own name is a plain save_config. Returns the file name written.
+    /// </summary>
+    internal static string SaveEngineSectionAs(IApplicationState state, string name, bool overwrite)
+    {
+        var file = ConfigFileName(name);
+        if (string.Equals(file, state.CurrentConfigFileName, StringComparison.OrdinalIgnoreCase))
+            return SaveEngineSection(state) ? state.CurrentConfigFileName : throw new ToolException($"FanControl could not save '{file}'.");
+
+        var existing = state.GetAvailableConfigs().FirstOrDefault(c => string.Equals(c, file, StringComparison.OrdinalIgnoreCase))
+                       ?? (File.Exists(Path.Combine(state.ConfigFolder, file)) ? file : null);
+        if (existing is not null && !overwrite)
+            throw new ToolException($"Configuration '{existing}' already exists. Pass overwrite: true to replace it, or choose another name.");
+        if (existing is not null) file = existing;
+
+        var registrations = GetField<IDictionary<string, Func<object>>>(state, "_saveRegistrations");
+        if (registrations is null || !registrations.TryGetValue("FanControl", out var section))
+            throw new ToolException("Saving under a new name is not supported by this FanControl version; save_config without a name still works.");
+        if (!state.OverrideAndSavePartialConfig("FanControl", section(), file))
+            throw new ToolException($"FanControl could not save '{file}'.");
+        return file;
+    }
+
+    /// <summary>A plain file name in the config folder: no folders, '.json' appended when missing.</summary>
+    internal static string ConfigFileName(string name)
+    {
+        var file = name.Trim();
+        if (file.Length == 0 || file.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, ':']) >= 0
+            || file.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || file.Trim('.').Length == 0)
+            throw new ToolException($"'{name}' is not a valid configuration name: use a plain file name such as 'Silent' or 'Silent.json', without folders.");
+        return file.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? file : file + ".json";
+    }
 
     // ------------------------------------------------------------------ curve & tuning editing
 

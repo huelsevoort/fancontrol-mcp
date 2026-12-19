@@ -96,6 +96,12 @@ try
     var toolNames = tools?["result"]?["tools"]?.AsArray().Select(t => t?["name"]?.GetValue<string>()).ToList() ?? [];
     Check("tools/list", toolNames.Count >= 10, string.Join(", ", toolNames));
 
+    var toolList = tools?["result"]?["tools"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
+    bool HasArgs(string tool, params string[] names) =>
+        toolList.FirstOrDefault(t => t["name"]?.GetValue<string>() == tool)?["inputSchema"]?["properties"] is JsonObject p && names.All(p.ContainsKey);
+    Check("get_snapshot / list tools offer filter + detail", HasArgs("get_snapshot", "include_hidden", "filter", "detail") && HasArgs("list_fan_curves", "filter", "detail")
+        && HasArgs("list_temperatures", "filter", "detail") && HasArgs("list_fans", "filter", "detail") && HasArgs("list_controls", "filter", "detail"));
+
     var unknown = await Rpc("does/not/exist");
     Check("unknown method -> -32601", unknown?["error"]?["code"]?.GetValue<int>() == -32601);
 
@@ -142,7 +148,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); SensorClassifierTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -698,7 +704,163 @@ void SaveConfigTests()
     {
         Directory.Delete(dir, recursive: true);
     }
+
+    // save_config(name): a new file with the engine's in-memory section and the active file's other sections; the new
+    // file becomes the active config, the old file stays as it was. Never SavePartialConfig(key, fileName), which
+    // would store the file name as the section's value.
+    dir = Directory.CreateTempSubdirectory("fcmcp-saveas-").FullName;
+    try
+    {
+        var path = Path.Combine(dir, "userConfig_final.json");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "service-mode-config.json"), path);
+        var before = File.ReadAllText(path);
+        var beforeJson = JsonNode.Parse(before)!.AsObject();
+
+        var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
+        Check("save_config(name): config folder", state.ChangeConfigFolder(dir));
+        var engine = Newtonsoft.Json.Linq.JObject.Parse(before)["FanControl"]!;
+        using var registration = state.RegisterToConfig("FanControl", () => engine);
+        Check("save_config(name): config loads", state.Load("userConfig_final.json"));
+        engine["TemperatureSensors"]![0]!["NickName"] = "Renamed for v2";
+
+        string Name(string n) => FanControl.MCP.Engine.EngineBridge.ConfigFileName(n);
+        Check("save_config(name): appends .json", Name("v2") == "v2.json" && Name("Silent.JSON") == "Silent.JSON");
+        foreach (var bad in new[] { "", "  ", "..", "sub/v2", @"sub\v2", @"..\v2", "C:v2", "a|b" })
+        {
+            var refused = false;
+            try { Name(bad); } catch (FanControl.MCP.Mcp.ToolException) { refused = true; }
+            Check($"save_config(name): refuses '{bad}'", refused);
+        }
+
+        var saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "v2", overwrite: false);
+        var v2Path = Path.Combine(dir, "v2.json");
+        var v2 = File.Exists(v2Path) ? JsonNode.Parse(File.ReadAllText(v2Path))!.AsObject() : null;
+        Check("save_config(name): writes v2.json", saved == "v2.json" && v2 is not null, saved);
+        Check("save_config(name): new file is active", state.CurrentConfigFileName == "v2.json", state.CurrentConfigFileName);
+        Check("save_config(name): engine section is an object with the in-memory state",
+            v2?["FanControl"] is JsonObject && v2["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Renamed for v2",
+            v2?["FanControl"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): copies Sensors", JsonNode.DeepEquals(v2?["Sensors"], beforeJson["Sensors"]), v2?["Sensors"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): copies MainWindow", JsonNode.DeepEquals(v2?["MainWindow"], beforeJson["MainWindow"]), v2?["MainWindow"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): keeps __VERSION__", v2?["__VERSION__"]?.ToString() == "287");
+        Check("save_config(name): old file unchanged", File.ReadAllText(path) == before);
+        Check("save_config(name): only the new file added", Directory.GetFiles(dir).Length == 2,
+            string.Join(", ", Directory.GetFiles(dir).Select(Path.GetFileName)));
+
+        // Back on the old file: an existing name is refused without overwrite and replaced with it.
+        Check("save_config(name): reload old file", state.Load("userConfig_final.json"));
+        engine["TemperatureSensors"]![0]!["NickName"] = "Overwritten";
+        var refusedExisting = false;
+        try { FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "V2.json", overwrite: false); }
+        catch (FanControl.MCP.Mcp.ToolException e) { refusedExisting = e.Message.Contains("overwrite"); }
+        Check("save_config(name): refuses existing file", refusedExisting && state.CurrentConfigFileName == "userConfig_final.json"
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Renamed for v2");
+        saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "V2.json", overwrite: true);
+        Check("save_config(name): overwrite replaces it", saved == "v2.json" && state.CurrentConfigFileName == "v2.json"
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Overwritten", saved);
+
+        // The active file's own name is a plain save.
+        engine["TemperatureSensors"]![0]!["NickName"] = "Same file";
+        saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "v2", overwrite: false);
+        Check("save_config(name): active name is a plain save", saved == "v2.json" && Directory.GetFiles(dir).Length == 2
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Same file", saved);
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
 }
+
+void SensorClassifierTests()
+{
+    // Synthetic 3-phase run (idle / CPU load / GPU load), 40 samples each, like the board in issue #4.
+    var rnd = new Random(42);
+    var series = new List<FanControl.MCP.Wizard.SensorClassifier.Point>();
+    double Approach(double from, double to, int i) => to - (to - from) * Math.Exp(-i / 8.0);
+    void Phase(string label, double cpuLoad, double gpuLoad, Func<int, Dictionary<string, double>> temps)
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            var v = temps(i);
+            v["cpu_load_pct"] = cpuLoad;
+            v["gpu_load_pct"] = gpuLoad;
+            series.Add(new(label, v));
+        }
+    }
+    Dictionary<string, double> Common(int i, double cpu, double gpu, double both, double vrm, double gpuArea) => new()
+    {
+        ["cpu_temp_c"] = cpu + rnd.NextDouble() - 0.5,
+        ["gpu_temp_c"] = gpu,
+        ["temp Temperature #1"] = 40.0,
+        ["temp Temperature #2"] = 20.0,
+        ["temp Temperature #3"] = 33.3,
+        ["temp Temperature #4"] = 35 + rnd.Next(-4, 5),
+        ["temp System"] = both,
+        ["temp VRM MOS"] = vrm,
+        ["temp PCIEX16"] = gpuArea,
+        ["temp Ambient"] = 24 + (i % 4 == 0 ? 0.2 : 0),
+        ["temp Aux"] = i % 2 == 0 ? -55 : 127.5,
+    };
+    Phase("A", 3, 2, i => Common(i, 42, 35, 30, 40, 32));
+    Phase("B", 100, 3, i => Common(i, Approach(42, 82, i), 36, Approach(30, 35, i), Approach(40, 60, i), 32.5));
+    Phase("C", 8, 99, i => Common(i, 48, Approach(36, 74, i), Approach(35, 37, i), 41, Approach(32.5, 46, i)));
+
+    var r = FanControl.MCP.Wizard.SensorClassifier.Classify(series);
+    var byName = r["sensors"]!.AsArray().OfType<JsonObject>().ToDictionary(o => o["sensor"]!.ToString());
+    string Cls(string n) => byName[n]["class"]!.ToString();
+    Check("classify: phases detected from load", r["phases"]?["idle"]?.ToString() == "A" && r["phases"]?["cpuLoad"]?.ToString() == "B" && r["phases"]?["gpuLoad"]?.ToString() == "C", r["phases"]?.ToJsonString() ?? "");
+    Check("classify: 40.0 / 20.0 constants are pseudo sensors", Cls("Temperature #1") == "pseudo_sensor" && Cls("Temperature #2") == "pseudo_sensor"
+        && byName["Temperature #1"]["usableAsCurveSource"]!.GetValue<bool>() == false);
+    Check("classify: odd constant is stuck", Cls("Temperature #3") == "stuck", Cls("Temperature #3"));
+    Check("classify: jumping sensor is noisy", Cls("Temperature #4") == "noisy" && byName["Temperature #4"]["flags"]!.AsArray().Any(f => f!.ToString() == "noisy"), Cls("Temperature #4"));
+    Check("classify: system sensor follows both", Cls("System") == "follows_both", byName["System"].ToJsonString());
+    Check("classify: VRM follows CPU", Cls("VRM MOS") == "follows_cpu" && byName["VRM MOS"]["role"]!.ToString().Contains("VRM"), byName["VRM MOS"].ToJsonString());
+    Check("classify: PCIe area follows GPU", Cls("PCIEX16") == "follows_gpu", byName["PCIEX16"].ToJsonString());
+    Check("classify: ambient unresponsive", Cls("Ambient") == "unresponsive", byName["Ambient"].ToJsonString());
+    Check("classify: impossible values flagged", Cls("Aux") == "invalid" && byName["Aux"]["flags"]!.AsArray().Any(f => f!.ToString() == "impossible_value"), byName["Aux"].ToJsonString());
+    Check("classify: references", Cls("cpu_temp_c") == "follows_cpu" && Cls("gpu_temp_c") == "follows_gpu" && r["reference"]?["cpuTempRise"]?.GetValue<double>() > 30);
+
+    // Phases found by name; a missing GPU phase leaves GPU response unknown instead of failing.
+    var named = series.Where(p => p.Phase != "C").Select(p => new FanControl.MCP.Wizard.SensorClassifier.Point(p.Phase == "A" ? "Leerlauf" : "Prime95 CPU", p.Values.Where(kv => !kv.Key.EndsWith("_pct")).ToDictionary())).ToList();
+    var r2 = FanControl.MCP.Wizard.SensorClassifier.Classify(named);
+    Check("classify: phases by name, no GPU phase noted", r2["phases"]?["idle"]?.ToString() == "Leerlauf" && r2["phases"]?["cpuLoad"]?.ToString() == "Prime95 CPU"
+        && r2["phases"]?["gpuLoad"] is null && r2["note"]!.ToString().Contains("No GPU load phase"), r2["phases"]?.ToJsonString() ?? "");
+    var unknownPhase = false;
+    try { FanControl.MCP.Wizard.SensorClassifier.Classify(series, cpu: "nope"); } catch (FanControl.MCP.Mcp.ToolException) { unknownPhase = true; }
+    Check("classify: unknown phase label -> tool error", unknownPhase);
+
+    // Review of #13: references are never pseudo sensors, constants need a load that moved a reference, confidence follows the evidence.
+    JsonObject Sensor(JsonObject res, string n) => res["sensors"]!.AsArray().OfType<JsonObject>().First(o => o["sensor"]!.ToString() == n);
+    double Conf(JsonObject res, string n) => Sensor(res, n)["confidence"]!.GetValue<double>();
+    var full = Conf(r, "VRM MOS");
+
+    // GPU idles at a flat 35 °C during idle and CPU load (no GPU phase): still the GPU reference, usable, low confidence.
+    var noGpu = series.Where(p => p.Phase != "C").Select(p => new FanControl.MCP.Wizard.SensorClassifier.Point(p.Phase,
+        new Dictionary<string, double>(p.Values) { ["gpu_temp_c"] = 35, ["temp Real35"] = 35 })).ToList();
+    var r3 = FanControl.MCP.Wizard.SensorClassifier.Classify(noGpu);
+    Check("classify: flat GPU reference not a pseudo sensor", Cls3("gpu_temp_c") == "follows_gpu" && Sensor(r3, "gpu_temp_c")["usableAsCurveSource"]!.GetValue<bool>() && Conf(r3, "gpu_temp_c") <= 0.5,
+        Sensor(r3, "gpu_temp_c").ToJsonString());
+    Check("classify: missing GPU phase lowers confidence, no margin bonus", Cls3("VRM MOS") == "follows_cpu" && Conf(r3, "VRM MOS") <= 0.5 && Conf(r3, "VRM MOS") < full,
+        $"{Conf(r3, "VRM MOS")} vs {full}");
+    Check("classify: CPU reference confident when it rose", Conf(r3, "cpu_temp_c") >= 0.9, Sensor(r3, "cpu_temp_c").ToJsonString());
+    string Cls3(string n) => Sensor(r3, n)["class"]!.ToString();
+
+    // Only an idle phase: nothing moved, so a flat 35 °C sensor is not called stuck/pseudo, and the CPU reference is unconfirmed.
+    var idleOnly = Enumerable.Range(0, 20).Select(i => new FanControl.MCP.Wizard.SensorClassifier.Point("idle",
+        new Dictionary<string, double> { ["cpu_temp_c"] = 40 + (i % 3) * 0.5, ["temp Real35"] = 35 })).ToList();
+    var r4 = FanControl.MCP.Wizard.SensorClassifier.Classify(idleOnly);
+    var real = Sensor(r4, "Real35");
+    Check("classify: single phase, constant 35 °C stays usable", real["class"]!.ToString() == "unknown" && real["usableAsCurveSource"]!.GetValue<bool>()
+        && real["flags"]!.AsArray().Any(f => f!.ToString() == "constant") && real["confidence"]!.GetValue<double>() <= 0.3, real.ToJsonString());
+    Check("classify: single phase, CPU reference unconfirmed", Conf(r4, "cpu_temp_c") <= 0.5, Sensor(r4, "cpu_temp_c").ToJsonString());
+
+    // One sample per phase: same shape, much lower confidence.
+    var one = new[] { ("A", 0), ("B", 39), ("C", 39) }.Select(x => series.Where(p => p.Phase == x.Item1).ElementAt(x.Item2)).ToList();
+    var r5 = FanControl.MCP.Wizard.SensorClassifier.Classify(one);
+    Check("classify: one sample per phase -> low confidence", Sensor(r5, "VRM MOS")["samplesPerPhase"]!.GetValue<int>() == 1 && Conf(r5, "VRM MOS") <= 0.3
+        && Conf(r5, "cpu_temp_c") <= 0.3, $"{Conf(r5, "VRM MOS")} / {Conf(r5, "cpu_temp_c")}");
+}
+
 
 // Issue #4: the applied plan must carry every planned setting, and the planner must not take fans below their stall value.
 void PlanApplyTests()

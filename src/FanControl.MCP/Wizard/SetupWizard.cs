@@ -112,7 +112,8 @@ internal static class SetupWizard
                 "After each step call save_system_profile with the answers as a JSON patch using the question ids as paths " +
                 "(e.g. {\"goal\":{\"primary\":\"quiet_no_perf_loss\"}}; fans as an array of objects keyed by controlId). " +
                 "When all required answers are present, call propose_baseline_config, explain the plan, and apply it only after the user agrees. " +
-                "Then validate under real load with start_measurement (guarded) before suggesting save_config.",
+                "Then validate under real load with start_measurement (guarded) before suggesting save_config. " +
+                "If the board has unnamed or implausible temperature sensors, identify them first with classify_sensors (idle / CPU load / GPU load measurement).",
             ["complete"] = next is null,
             ["nextStep"] = next?["id"]?.DeepClone(),
             ["steps"] = steps,
