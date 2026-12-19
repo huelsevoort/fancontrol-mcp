@@ -9,7 +9,7 @@ internal static class PlanExecutor
 {
     public static JsonObject Apply(EngineBridge bridge, JsonObject plan, Func<int, string?> safetyFloorViolation)
     {
-        var restorePoint = bridge.CreateRestorePoint($"before baseline '{plan["goal"]}'");
+        var restorePoint = bridge.CreateRestorePoint($"before baseline '{plan["goal"]}'", automatic: true);
         var refs = new Dictionary<string, string>(StringComparer.Ordinal);
         var log = new JsonArray();
         var errors = new JsonArray();

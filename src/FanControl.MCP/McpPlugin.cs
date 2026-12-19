@@ -105,7 +105,8 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
                     reason = _locateError;
                     return null;
                 }
-                _engine = new EngineBridge(engine);
+                var dir = Path.GetDirectoryName(typeof(McpPlugin).Assembly.Location) ?? AppContext.BaseDirectory;
+                _engine = new EngineBridge(engine, Path.Combine(dir, RestorePointStore.FileName), Log);
                 reason = "";
                 return _engine;
             }

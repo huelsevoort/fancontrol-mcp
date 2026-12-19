@@ -76,6 +76,7 @@ static class EngineTests
         OrderAndFailureTests(check, load);
         KindTests(check);
         HiddenTests(check, load);
+        RestorePointPersistenceTests.Run(check, load);
     }
 
     /// <summary>set_hidden on the real engine: curves (incl. Auto) and custom sensors, undone by a restore point.</summary>

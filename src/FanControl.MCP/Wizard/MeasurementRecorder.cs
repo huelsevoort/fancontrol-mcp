@@ -81,7 +81,7 @@ internal sealed class MeasurementRecorder : IDisposable
             var cpuLimit = cpuMax ?? Num(detection["cpu"]?["limits"]?["alarm"]) ?? 92;
             var dgpu = (detection["gpus"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(x => x["integrated"]?.GetValue<bool>() != true);
             var gpuLimit = gpuMax ?? Num(dgpu?["limits"]?["alarm"]) ?? 86;
-            var rp = bridge.CreateRestorePoint($"before measurement '{phase}'");
+            var rp = bridge.CreateRestorePoint($"before measurement '{phase}'", automatic: true);
             g = new Guard(cpuLimit, gpuLimit, rp["id"]!.ToString());
         }
 
