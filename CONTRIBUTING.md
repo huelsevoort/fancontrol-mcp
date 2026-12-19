@@ -42,7 +42,7 @@ Rules that save us the most time:
   longer than one screen, cut it, and put long logs in a collapsed `<details>` block.
 - **Reproduce it once more yourself** before posting. Say whether it happens every time or only sometimes.
 - **Feature requests** describe the problem you have and why the current tools do not solve it, before proposing a solution.
-  Say whether it needs FanControl internals (see [What uses which API](README.md#what-uses-which-api)); those are expensive to
+  Say whether it needs FanControl internals (see [What uses which API](docs/how-it-works.md#what-uses-which-api)); those are expensive to
   maintain across FanControl updates.
 
 ## Pull requests
@@ -58,13 +58,13 @@ Requirements:
   comes with a test in `tests/SmokeTest`; a fix comes with a test that failed before it.
 - **Tested against a real FanControl** for anything that touches the engine, tools or the HTTP server: name the FanControl version
   and mode, and paste the output of the SmokeTest run against `http://127.0.0.1:48620/mcp` (with `--write` if it changes writes).
-  See [Development](README.md#development). "Should work" or "tested by the AI" is not testing.
+  See [Development](docs/development.md). "Should work" or "tested by the AI" is not testing.
 - **Safety is not negotiable.** No change may make it easier to stop or slow fans by accident or from outside: keep the loopback
   bind, `Origin` check, token, read-only mode, minimum floor, temperature guard, restore points and "nothing is saved until
   `save_config`". A PR that weakens any of these needs an explicit discussion in its issue first.
 - **Changes to the built-in guide** (`src/FanControl.MCP/Guides/`) or wizard thresholds need sources (datasheets, manufacturer
   docs, measurements with numbers). Add them to `docs/research/`. Model knowledge without a source is not a source.
-- **Docs move with the code**: update the README (tools, settings, compatibility table) in the same PR.
+- **Docs move with the code**: update the README (compatibility table) and `docs/` (tools in `docs/tools.md`, settings in `docs/configuration.md`, wizard in `docs/setup-wizard.md` …) in the same PR.
 - **Code you understand.** Be ready to explain any line. Match the existing style; do not add comments that only restate the code,
   and remove generated scaffolding, dead code and TODOs.
 
