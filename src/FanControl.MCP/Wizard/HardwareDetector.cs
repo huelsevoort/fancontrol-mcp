@@ -64,7 +64,7 @@ internal static class HardwareDetector
         foreach (var group in gpuTemps.GroupBy(t => Str(t, "origin") ?? "GPU"))
         {
             var name = group.Key;
-            var integrated = Has(name, "radeon(tm) graphics", "uhd graphics", "iris", "intel(r) graphics") && !Has(name, "rx ", "arc a", "arc b");
+            var integrated = IsIntegratedGpu(name);
             var vendor = Has(name, "nvidia", "geforce", "rtx", "gtx") ? "nvidia" : Has(name, "radeon", "amd") ? "amd" : Has(name, "intel", "arc") ? "intel" : "unknown";
             var core = group.FirstOrDefault(t => Has(Str(t, "name"), "core", "gpu") && !Has(Str(t, "name"), "hot", "junction", "memory", "vr ", "soc")) ?? group.First();
             var hot = group.FirstOrDefault(t => Has(Str(t, "name"), "hot spot", "hotspot", "junction"));
@@ -82,7 +82,9 @@ internal static class HardwareDetector
             };
             gpus.Add(g);
         }
-        result["gpus"] = new JsonArray(gpus.OfType<JsonObject>().OrderBy(g => g["integrated"]?.GetValue<bool>() == true).Select(g => (JsonNode)g.DeepClone()).ToArray());
+        // Discrete first; among those, the one with fan outputs (the card FanControl can actually cool).
+        result["gpus"] = new JsonArray(gpus.OfType<JsonObject>().OrderBy(g => g["integrated"]?.GetValue<bool>() == true)
+            .ThenByDescending(g => (g["controlIds"] as JsonArray)?.Count ?? 0).Select(g => (JsonNode)g.DeepClone()).ToArray());
 
         // ---------------------------------------------------------------- mainboard, liquid
         result["mainboard"] = controls.OfType<JsonObject>().Where(c => Str(c, "id")?.StartsWith("/lpc", StringComparison.OrdinalIgnoreCase) == true).Select(c => Str(c, "origin")).FirstOrDefault()
@@ -130,6 +132,17 @@ internal static class HardwareDetector
         return result;
     }
 
+    /// <summary>
+    /// iGPUs: "AMD Radeon(TM) Graphics" (Ryzen 5000G/7000), "AMD Radeon(TM) 760M Graphics" / "Radeon 780M" (Ryzen 8000G and
+    /// mobile APUs), "Radeon 8060S" (Strix Halo), Intel UHD/Iris/"Intel(R) Graphics". Arc and Radeon RX cards are discrete.
+    /// </summary>
+    internal static bool IsIntegratedGpu(string name)
+    {
+        if (Has(name, "rx ", "arc(tm) a", "arc(tm) b", "arc a", "arc b", "radeon pro")) return false;
+        return Has(name, "radeon(tm) graphics", "radeon graphics", "uhd graphics", "iris", "intel(r) graphics")
+               || Regex.IsMatch(name, @"radeon(\(tm\))?\s*\d{3,4}[ms]\b", RegexOptions.IgnoreCase);
+    }
+
     private static bool Has(string? text, params string[] needles) => text is not null && needles.Any(n => text.Contains(n, StringComparison.OrdinalIgnoreCase));
     private static string? Str(JsonNode? o, string key) => o?[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
     private static double? Num(JsonNode? o, string key) => o?[key] is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
@@ -155,6 +168,8 @@ internal sealed record ThermalLimits(string Family, double NoLossBelow, double F
             return new("AMD Ryzen X3D (5000/7000)", 75, 85, 89, "Tjmax 89 °C (5800X3D/5700X3D: 90 °C). Lower limit than non-X3D parts.");
         if (Regex.IsMatch(n, @"Ryzen.*\b9\d{3}X3D", RegexOptions.IgnoreCase))
             return new("AMD Ryzen 9000 X3D", 80, 88, 95, "Tjmax 95 °C like other Ryzen 9000.");
+        if (Regex.IsMatch(n, @"Ryzen.*\b8\d{3}", RegexOptions.IgnoreCase))
+            return new("AMD Ryzen 8000 (Zen 4 APU)", 82, 90, 95, "Tjmax 95 °C (AMD spec, e.g. 8600G/8700G); Zen 4 like Ryzen 7000, so the same Precision Boost behaviour applies.");
         if (Regex.IsMatch(n, @"Ryzen.*\b[79]\d{3}", RegexOptions.IgnoreCase))
             return new("AMD Ryzen 7000/9000", 82, 90, 95, "Tjmax 95 °C; reaching 95 °C under all-core load is by design. Precision Boost loses roughly 8 MHz per °C above ~55 °C (<1 % per 5 °C), so there is no hard cliff.");
         if (Regex.IsMatch(n, @"Ryzen.*\b5\d{3}", RegexOptions.IgnoreCase))
@@ -175,7 +190,7 @@ internal sealed record ThermalLimits(string Family, double NoLossBelow, double F
         if (vendor == "amd")
             return new("AMD Radeon", 75, 82, 90, "Edge temperature; junction/hot spot runs 15-25 °C higher and throttles at 110 °C. Edge-junction gap > 30 °C suggests a cooler problem.");
         if (vendor == "intel")
-            return new("Intel Arc", 75, 85, 90, "Conservative defaults.");
+            return new("Intel Arc", 75, 85, 90, "Intel publishes no throttle temperature for Arc; conservative defaults. Validate with a measurement under real load.");
         return new("Unknown GPU", 75, 82, 88, "Unknown model: conservative defaults.");
     }
 }

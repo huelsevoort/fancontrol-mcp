@@ -10,9 +10,12 @@ Sources and confidence levels: `docs/research/*.md` in the plugin repository (th
 2. For a full setup use the guided wizard (`setup_wizard` → `save_system_profile` → `propose_baseline_config`). Use `setup_wizard_form` if the client supports forms.
 3. Clarify the goal: quietest without performance loss, balanced, maximum cooling, silent first, or steady speeds; and what noise bothers them (ramping, idle hum, load noise, beating, whine).
 4. Propose concrete changes with one sentence of reasoning each, then **wait for a yes** before writing.
-5. Apply (`apply_baseline_config`, `update_fan_curve`, `update_control_tuning`, `set_fan_automatic`). A restore point is created by the baseline; create one yourself before larger experiments.
+5. Apply (`apply_baseline_config`, `update_fan_curve`, `update_control_tuning`, `set_fan_automatic`). A restore point is created by the baseline; create one yourself before larger experiments. `apply_baseline_config` reads every control back: report any `errors` to the user, then run `analyze_fan_setup`.
+   Change existing curves with `update_fan_curve` instead of creating numbered copies ("CPU v2", "CPU v3"): copies clutter the FanControl UI. Earlier states live in restore points (in memory, lost when FanControl restarts) and in the saved config.
 6. Validate under the user's real load: `start_measurement` (guard on) → change → `mark_phase` → `get_measurement_summary`. Compare clocks at similar load: lower clocks = performance loss. Re-run a baseline phase at the end to catch heat-soak drift.
-   If the user runs HWiNFO with shared memory on, `list_hwinfo_sensors` + `start_measurement(hwinfo_readings)` add CPU package power, effective clocks, VRM/SSD/RAM temperatures and non-NVIDIA GPU power. Optional: never ask the user to install HWiNFO just for a measurement.
+   - **Heat soak:** a case needs ~10–15 min of steady load before temperatures settle. Phases of 2–3 min are misleading; give each phase ≥ 10 min of the same load (`skip_seconds` drops the settling part).
+   - The measurement lives in memory: it stops after `max_minutes` (default 60) and is lost when FanControl restarts. For long sessions or a CSV file, the plugin repository has `tools/fan-logger.ps1` (temperatures and fans through this server; GPU clocks/power through nvidia-smi, so NVIDIA only).
+   - If the user runs HWiNFO with shared memory on, `list_hwinfo_sensors` + `start_measurement(hwinfo_readings)` add CPU package power, effective clocks, VRM/SSD/RAM temperatures and non-NVIDIA GPU power. Optional: never ask the user to install HWiNFO just for a measurement.
 7. Changes live in memory only. `save_config` only after the user agrees; otherwise a restart reverts everything.
 8. Never leave a fan in manual mode by accident; hand it back with `set_fan_automatic`.
 
@@ -96,14 +99,16 @@ Validated example (Ryzen 5 9600X + RTX 2070, Battlefield 6): CPU fan −40 %, ca
 - **Hysteresis** is measured from the temperature of the last change, so the dead window is ±value. FanControl's author recommends 3–5 °C on CPU sources with response time ≥ 3 s; 2 °C on already smoothed sources; liquid 1–2 °C. For the GPU near its limit use ≤ 1 °C up (measured: 2 °C made the fan lag at 83 °C).
 - **Response time**: CPU 3–5 s up, 5–10 s down; liquid 1–3 s; smoothed sources 1–3 s (avoid double delay).
 - **Ignore hysteresis at limits**: on.
-- Big hysteresis to fight ramping is a smell: use a Time Average source or a Trigger curve instead.
+- Big hysteresis to fight ramping is a smell when it hides a spiky source: use a Time Average source or a Trigger curve instead.
+  On an already smoothed source it is a deliberate style for very noise-sensitive users: **stepped plateau curves** with small hysteresis up (≈ 2 °C), large hysteresis down (5–8 °C) and a long response time down keep fans at one speed for minutes (field report: Ryzen 8600G + Arc B580, quiet and ~8 °C cooler). Ask which style the user prefers: smooth or stepped.
 
 ## 6. Control tuning (per fan output)
 
 - **Step up** 5–10 %/s, **step down** 2–5 %/s: speed up fast, slow down gently.
 - **Start/Stop %** from FanControl's calibration (pair the RPM sensor first). Wrong values make FanControl kick the fan to 100 % repeatedly.
-- **Minimum %** ≥ stop value for fans that must never stop.
-- **Offset**: fine-tune one fan against a shared curve (pressure balance, beat frequencies).
+- **Minimum %** ≥ stop value + 2–5 % for fans that must never stop.
+- **Offset**: fine-tune one fan against a shared curve (pressure balance, beat frequencies). It also lowers the curve's lowest point: keep floor + offset ≥ stop + 5 %, or the fan stalls at idle.
+- **Implausible calibration** (start/stop near 100 %, e.g. 99/96 %): usually the wrong RPM sensor is paired or the fan does not react. Fix pairing and recalibrate before building a curve for it.
 - Hubs/splitters: one curve, and only port 1 reports RPM: stalls on other ports are invisible; set the floor for the weakest fan.
 
 ## 7. Airflow
