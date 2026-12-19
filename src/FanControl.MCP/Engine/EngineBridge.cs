@@ -264,8 +264,11 @@ internal sealed class EngineBridge
     public JsonObject UpdateFanCurve(string curveName, FanCurveChange change)
     {
         var curve = FindCurve(curveName);
-        var source = change.TemperatureSource is null ? null : new SerializableSensorId { Identifier = ResolveTemperatureId(change.TemperatureSource) };
+        var name = ((IFanCurveId)curve).Name;
         change.Validate();
+        change.CheckFieldsFor(CurveKind(curve) ?? throw new ToolException($"Editing curves of type {curve.GetType().Name} is not supported (graph, linear, flat, mix and trigger are). Edit it in the FanControl UI."));
+        var source = change.TemperatureSource is null ? null : new SerializableSensorId { Identifier = ResolveTemperatureId(change.TemperatureSource) };
+        var mixInputs = change.Curves is null ? null : ResolveMixInputs(name, change.Curves);
 
         OnFanControlThread(() =>
         {
@@ -273,8 +276,6 @@ internal sealed class EngineBridge
             {
                 case IConfigurable<IGraphFanCurveConfig> graph:
                 {
-                    if (change.LinearOnlySet) throw new ToolException("min/max temperature and speed apply to linear curves; use 'points' for graph curves.");
-                    if (change.Percent is not null) throw new ToolException("'percent' applies to flat curves only.");
                     var c = new SerializableGraphFanCurve(graph.Config);
                     if (change.Points is { } pts) c.Points = pts.Select(p => new System.Windows.Point(p.Temperature, p.Percent)).ToList();
                     if (source is not null) c.SelectedTempSource = source;
@@ -284,8 +285,6 @@ internal sealed class EngineBridge
                 }
                 case IConfigurable<ILinearFanCurveConfig> linear:
                 {
-                    if (change.Points is not null) throw new ToolException("Linear curves have no points; use min/max temperature and speed.");
-                    if (change.Percent is not null) throw new ToolException("'percent' applies to flat curves only.");
                     var c = new SerializableLinearFanCurve(linear.Config);
                     if (change.MinTemperature is { } tmin) c.MinimumTemperature = tmin;
                     if (change.MaxTemperature is { } tmax) c.MaximumTemperature = tmax;
@@ -300,8 +299,6 @@ internal sealed class EngineBridge
                 }
                 case IConfigurable<IFlatFanCurveConfig> flat:
                 {
-                    if (change.Points is not null || change.LinearOnlySet || source is not null || change.HysteresisSet)
-                        throw new ToolException("Flat curves only support 'percent'.");
                     var c = new SerializableFlatFanCurve
                     {
                         Name = flat.Config.Name,
@@ -312,13 +309,105 @@ internal sealed class EngineBridge
                     flat.UpdateConfig(c);
                     break;
                 }
+                case IConfigurable<IMixFanCurveConfig> mix:
+                {
+                    var c = new SerializableMixFanCurve(mix.Config);
+                    if (change.Function is { } fn) c.SelectedMixFunction = FanCurveChange.ParseMixFunction(fn);
+                    if (mixInputs is not null) c.SelectedFanCurves = mixInputs.Select(n => (IFanCurveId)new SerializableFanCurve { Name = n }).ToList();
+                    mix.UpdateConfig(c);
+                    break;
+                }
+                case IConfigurable<ITriggerFanCurveConfig> trigger:
+                {
+                    var c = new SerializableTriggerFanCurve(trigger.Config);
+                    if (change.IdleTemperature is { } idleT) c.IdleTemperature = idleT;
+                    if (change.LoadTemperature is { } loadT) c.LoadTemperature = loadT;
+                    if (change.IdleSpeed is { } idleS) c.IdleFanSpeed = idleS;
+                    if (change.LoadSpeed is { } loadS) c.LoadFanSpeed = loadS;
+                    if (c.IdleTemperature >= c.LoadTemperature) throw new ToolException("idle_temperature must be below load_temperature (the curve switches to load_speed at load_temperature and back to idle_speed below idle_temperature).");
+                    if (c.IdleFanSpeed > c.LoadFanSpeed) throw new ToolException("idle_speed must not exceed load_speed.");
+                    if (source is not null) c.SelectedTempSource = source;
+                    if (change.ResponseTimeUp is not null || change.ResponseTimeDown is not null)
+                        c.ResponseTimeConfig = new SerializableResponseTimeConfig(
+                            change.ResponseTimeUp ?? c.ResponseTimeConfig?.ResponseTimeUp ?? 3,
+                            change.ResponseTimeDown ?? c.ResponseTimeConfig?.ResponseTimeDown ?? 5);
+                    trigger.UpdateConfig(c);
+                    break;
+                }
                 default:
-                    throw new ToolException($"Editing curves of type {curve.GetType().Name} is not supported (graph, linear and flat are). Edit it in the FanControl UI.");
+                    throw new ToolException($"Editing curves of type {curve.GetType().Name} is not supported (graph, linear, flat, mix and trigger are). Edit it in the FanControl UI.");
             }
             return true;
         });
 
-        return FanCurves().OfType<JsonObject>().First(c => string.Equals(c["name"]?.GetValue<string>(), (curve as IFanCurveId)?.Name, StringComparison.Ordinal)).DeepClone().AsObject();
+        return FanCurves().OfType<JsonObject>().First(c => string.Equals(c["name"]?.GetValue<string>(), name, StringComparison.Ordinal)).DeepClone().AsObject();
+    }
+
+    /// <summary>The kind the curve tools call this curve (graph, linear, flat, mix, trigger), or null if they cannot edit it.</summary>
+    private static string? CurveKind(object curve) => curve switch
+    {
+        IConfigurable<IGraphFanCurveConfig> => "graph",
+        IConfigurable<ILinearFanCurveConfig> => "linear",
+        IConfigurable<IFlatFanCurveConfig> => "flat",
+        IConfigurable<IMixFanCurveConfig> => "mix",
+        IConfigurable<ITriggerFanCurveConfig> => "trigger",
+        _ => null,
+    };
+
+    /// <summary>
+    /// The exact names of the curves a mix curve called <paramref name="mixName"/> is to combine. Each must exist, and
+    /// none may be the mix curve itself or a mix curve that (directly or through other mix curves) reads it: FanControl
+    /// computes a mix curve from its inputs, so a cycle would never settle.
+    /// </summary>
+    private List<string> ResolveMixInputs(string mixName, IReadOnlyList<string> refs)
+    {
+        var (names, inputs) = Read(() =>
+        {
+            var all = _engine.FanCurves.Cast<object>().ToList();
+            return (all.OfType<IFanCurveId>().Select(c => c.Name).ToList(),
+                    // Curves whose names differ only in case (possible in FanControl's UI) share one entry with
+                    // the inputs of both, so the cycle check stays on the safe side.
+                    all.Where(c => c is IConfigured<IMixFanCurveConfig>)
+                       .GroupBy(c => ((IFanCurveId)c).Name, StringComparer.OrdinalIgnoreCase)
+                       .ToDictionary(g => g.Key, g => g.SelectMany(c => ((IConfigured<IMixFanCurveConfig>)c).Config.SelectedFanCurves?.Select(m => m.Name) ?? []).ToList(), StringComparer.OrdinalIgnoreCase));
+        });
+        var resolved = refs.Select(r => ResolveCurveName(names, r)).ToList();
+        if (resolved.Any(n => string.Equals(n, mixName, StringComparison.OrdinalIgnoreCase)))
+            throw new ToolException($"A mix curve cannot include itself ('{mixName}').");
+        inputs[mixName] = resolved;
+        if (FindMixCycle(mixName, inputs) is { } cycle)
+            throw new ToolException($"This would create a cycle of mix curves: {string.Join(" -> ", cycle)}.");
+        return resolved;
+    }
+
+    /// <summary>The exact name of an existing curve: an exact match first, else the only one that matches ignoring case.</summary>
+    internal static string ResolveCurveName(IReadOnlyList<string> names, string reference)
+    {
+        if (names.FirstOrDefault(n => string.Equals(n, reference, StringComparison.Ordinal)) is { } exact) return exact;
+        var matches = names.Where(n => string.Equals(n, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+        return matches.Count switch
+        {
+            1 => matches[0],
+            0 => throw new ToolException($"Fan curve '{reference}' not found. Available: {string.Join(", ", names)}"),
+            _ => throw new ToolException($"'{reference}' matches several fan curves that differ only in case ({string.Join(", ", matches.Select(m => $"'{m}'"))}); give the exact name or rename one in FanControl."),
+        };
+    }
+
+    /// <summary>A path start -> ... -> start through mix curve inputs, or null if there is none.</summary>
+    internal static List<string>? FindMixCycle(string start, IReadOnlyDictionary<string, List<string>> inputs)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<string>? Walk(string node, List<string> path)
+        {
+            if (!inputs.TryGetValue(node, out var next)) return null;
+            foreach (var n in next)
+            {
+                if (string.Equals(n, start, StringComparison.OrdinalIgnoreCase)) return [.. path, n];
+                if (visited.Add(n) && Walk(n, [.. path, n]) is { } found) return found;
+            }
+            return null;
+        }
+        return Walk(start, [start]);
     }
 
     public JsonObject CreateFanCurve(string name, string type, FanCurveChange initial)
@@ -326,18 +415,37 @@ internal sealed class EngineBridge
         if (string.IsNullOrWhiteSpace(name)) throw new ToolException("A name is required.");
         if (Read(() => _engine.FanCurves.Cast<object>().OfType<IFanCurveId>().Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))))
             throw new ToolException($"A fan curve named '{name}' already exists.");
-        var curveType = type.ToLowerInvariant() switch
+        var kind = type.ToLowerInvariant();
+        var curveType = kind switch
         {
             "graph" => FanCurveType.Graph,
             "linear" => FanCurveType.Linear,
             "flat" => FanCurveType.Flat,
-            _ => throw new ToolException("type must be graph, linear or flat. Mix/sync/trigger curves can be created in the FanControl UI."),
+            "mix" => FanCurveType.Mix,
+            "trigger" => FanCurveType.Trigger,
+            _ => throw new ToolException("type must be graph, linear, flat, mix or trigger. Auto and sync curves can be created in the FanControl UI."),
         };
-        if (initial.TemperatureSource is not null) ResolveTemperatureId(initial.TemperatureSource); // validate before creating
+        // Validate everything before creating, so a refused request leaves no half-made curve behind.
         initial.Validate();
+        initial.CheckFieldsFor(kind);
+        if (initial.TemperatureSource is not null) ResolveTemperatureId(initial.TemperatureSource);
+        if (curveType == FanCurveType.Mix)
+        {
+            if (initial.Curves is null) throw new ToolException("A mix curve needs 'curves': the names of the curves to combine.");
+            ResolveMixInputs(name, initial.Curves);
+        }
 
-        OnFanControlThread(() => _engine.AddFanCurve(curveType, name));
-        return UpdateFanCurve(name, initial);
+        var created = OnFanControlThread(() => _engine.AddFanCurve(curveType, name));
+        try
+        {
+            return UpdateFanCurve(name, initial);
+        }
+        catch
+        {
+            // e.g. a trigger curve whose given idle temperature is above FanControl's default load temperature.
+            OnFanControlThread(() => { _engine.RemoveFanCurve((IFanCurveId)created); return true; });
+            throw;
+        }
     }
 
     public JsonObject CreateTimeAverageSensor(string name, string sourceRef, int seconds)
@@ -380,7 +488,7 @@ internal sealed class EngineBridge
             .Where(c => string.Equals((c as IConfigured<IControlConfig>)?.Config.SelectedFanCurve?.Name, curveName, StringComparison.OrdinalIgnoreCase))
             .Select(c => DisplayName(c)).ToList());
         var mixUsers = Read(() => _engine.FanCurves.Cast<object>()
-            .Where(c => (c as IConfigured<IFanCurveConfig>)?.Config is IMixFanCurveConfig mix && mix.SelectedFanCurves.Any(m => string.Equals(m.Name, curveName, StringComparison.OrdinalIgnoreCase)))
+            .Where(c => (c as IConfigured<IFanCurveConfig>)?.Config is IMixFanCurveConfig mix && mix.SelectedFanCurves?.Any(m => string.Equals(m.Name, curveName, StringComparison.OrdinalIgnoreCase)) == true)
             .Select(c => ((IFanCurveId)c).Name).ToList());
         if (users.Count > 0 || mixUsers.Count > 0)
             throw new ToolException($"'{curveName}' is still used by: {string.Join(", ", users.Concat(mixUsers))}. Assign another curve first.");

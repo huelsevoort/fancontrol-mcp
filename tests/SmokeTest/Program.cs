@@ -450,6 +450,10 @@ void AnalyzerTests()
           {"name":"Auto floor","type":"AutoFanCurve","currentOutput":30,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":30,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Auto zero","type":"AutoFanCurve","currentOutput":0,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":0,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Trigger floor","type":"TriggerFanCurve","currentOutput":35,"config":{"selectedTempSource":"Time/CPU Avg.","idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
+          {"name":"Outer avg","type":"MixFanCurve","config":{"selectedFanCurves":["Max mix","Trigger floor"],"selectedMixFunction":"Average"}},
+          {"name":"Min mix","type":"MixFanCurve","config":{"selectedFanCurves":["Trigger floor","Auto zero"],"selectedMixFunction":"Min"}},
+          {"name":"Max mix","type":"MixFanCurve","config":{"selectedFanCurves":["Trigger floor","Auto zero"],"selectedMixFunction":"Max"}},
+          {"name":"Mix gone","type":"MixFanCurve","config":{"selectedFanCurves":["Smooth","Deleted curve"],"selectedMixFunction":"Max"}},
           {"name":"Trigger no source","type":"TriggerFanCurve","config":{"idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
           {"name":"Gone source","type":"GraphFanCurve","config":{"points":[{"x":30,"y":30},{"x":80,"y":100}],"selectedTempSource":"/does/not/exist","hysteresisConfig":{"hysteresisValueUp":2,"hysteresisValueDown":2,"responseTimeUp":3,"responseTimeDown":3,"ignoreHysteresisAtLimits":true}}}
         ]
@@ -462,7 +466,10 @@ void AnalyzerTests()
           {"id":"c/case","name":"Intake Front","enabled":true,"manualControl":false,"fanCurve":"Gone source","stepUp":8,"stepDown":4,"start":10,"stop":5},
           {"id":"c/cpu2","name":"CPU Fan 2","enabled":true,"manualControl":false,"fanCurve":"Auto floor","pairedFanSensorId":"f/5","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
           {"id":"c/rad2","name":"Radiator Bottom","enabled":true,"manualControl":false,"fanCurve":"Auto zero","pairedFanSensorId":"f/6","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
-          {"id":"c/cpu3","name":"CPU Fan 3","enabled":true,"manualControl":false,"fanCurve":"Trigger floor","pairedFanSensorId":"f/7","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
+          {"id":"c/cpu3","name":"CPU Fan 3","enabled":true,"manualControl":false,"fanCurve":"Trigger floor","pairedFanSensorId":"f/7","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu4","name":"CPU Fan 4","enabled":true,"manualControl":false,"fanCurve":"Min mix","pairedFanSensorId":"f/8","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu5","name":"CPU Fan 5","enabled":true,"manualControl":false,"fanCurve":"Max mix","pairedFanSensorId":"f/9","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu6","name":"CPU Fan 6","enabled":true,"manualControl":false,"fanCurve":"Outer avg","pairedFanSensorId":"f/10","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
         ]
         """)!.AsArray();
 
@@ -486,6 +493,18 @@ void AnalyzerTests()
     Check("analyzer: unused curve", HasCode("CURVE_UNUSED", "curve 'Unused'"));
     Check("analyzer: auto curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 2'"));
     Check("analyzer: auto curve at 0 % flagged", HasCode("ZERO_RPM_CRITICAL", "control 'Radiator Bottom'"));
+    Check("analyzer: mix curve with a missing input", HasCode("MIX_INPUT_MISSING", "curve 'Mix gone'"));
+    Check("analyzer: Min mix with a 0 % input can stop a CPU fan", HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 4'"));
+    Check("analyzer: Max mix keeps the higher floor", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 5'"));
+    Check("analyzer: mix of a mix listed before it gets its floor", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 6'"));
+    {
+        (double?, double?) R(string fn, params (double?, double?)[] i) => FanControl.MCP.SetupAnalyzer.MixRange(fn, i);
+        Check("analyzer: mix range per function",
+            R("Max", (35, 100), (0, 100)) == (35, 100) && R("Min", (35, 100), (0, 60)) == (0, 60) && R("Average", (30, 100), (10, 60)) == (20, 80)
+            && R("Sum", (30, 80), (40, 60)) == (70, 100) && R("Subtract", (50, 100), (10, 30)) == (20, 90) && R("Subtract", (20, 40), (30, 50)) == (0, 10)
+            && R("Min", (35, 100), (null, null)) == (null, null) && R("Max", (35, 100), (null, null)) == (35, 100),
+            $"{R("Min", (35, 100), (0, 60))} {R("Average", (30, 100), (10, 60))} {R("Sum", (30, 80), (40, 60))} {R("Subtract", (50, 100), (10, 30))} {R("Subtract", (20, 40), (30, 50))}");
+    }
     Check("analyzer: trigger curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 3'"));
     Check("analyzer: trigger curve without source", HasCode("SOURCE_NONE", "curve 'Trigger no source'"));
     Check("analyzer: critical first", result["findings"]![0]!["severity"]!.GetValue<string>() == "critical");

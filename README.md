@@ -129,7 +129,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 - **Prompts**: `tune_fan_curves`, `diagnose_fan_noise`, `review_fan_setup` (read-only).
 - **Analyzer** (`analyze_fan_setup`): 0 % on CPU/pump/radiator fans, pumps below 60 %, curves that never or too late reach 100 %,
   unsmoothed CPU sources, radiator fans on CPU temperature, floors below the stall value, NVIDIA fans in the invalid 1–29 % range,
-  hot liquid, missing sources, forgotten manual overrides, missing calibration, unused curves.
+  hot liquid, missing sources, mix curves with missing inputs, forgotten manual overrides, missing calibration, unused curves.
 - **Research** with sources and confidence levels: [docs/research](docs/research/README.md).
 
 ## Tools
@@ -145,6 +145,20 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Knowledge | `get_fan_curve_guide` |
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.
+
+### Fan curves
+
+`create_fan_curve` and `update_fan_curve` handle these FanControl curve types (auto and sync curves are made in FanControl's UI):
+
+| Type | Settings |
+|---|---|
+| `graph` | `points`, `temperature_source`, hysteresis and response times |
+| `linear` | `min_temperature`, `max_temperature`, `min_speed`, `max_speed`, `temperature_source`, hysteresis and response times |
+| `flat` | `percent` |
+| `mix` | `curves` (names of at least 2 existing curves) and `function` (`Max`, `Min`, `Average`, `Sum`, `Subtract`), e.g. Max of a CPU/GPU curve with RAM and SSD curves. A mix curve cannot include itself or form a cycle through other mix curves. |
+| `trigger` | `idle_temperature`, `load_temperature`, `idle_speed`, `load_speed`, `temperature_source`, `response_time_up`, `response_time_down`: switches to the load speed at the load temperature and back to the idle speed below the idle temperature |
+
+Settings of another curve type are refused. `delete_fan_curve` refuses a curve that a control or a mix curve still uses.
 
 ### Classifying unknown sensors
 

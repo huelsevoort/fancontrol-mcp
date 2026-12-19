@@ -154,13 +154,30 @@ internal static class SetupAnalyzer
             curveInfo[name] = (minOut, maxOut, src);
         }
 
-        // Mix curves: min/max over their members (Max mix -> max of mins is a lower bound; good enough for floor checks).
-        foreach (var mix in curves.OfType<JsonObject>().Where(c => Str(c, "type") == "MixFanCurve"))
+        // Mix curves: output range from their members and mix function. Mixes of mixes need the inner mix first,
+        // so repeat until nothing changes (at most once per mix curve).
+        var curveNames = curves.OfType<JsonObject>().Select(c => Str(c, "name")).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var mixes = curves.OfType<JsonObject>().Where(c => Str(c, "type") == "MixFanCurve").ToList();
+        foreach (var mix in mixes)
         {
-            var members = (mix["config"]?["selectedFanCurves"] as JsonArray ?? []).Select(x => x?.ToString()).OfType<string>()
-                .Where(curveInfo.ContainsKey).Select(n => curveInfo[n]).ToList();
-            if (members.Count > 0)
-                curveInfo[Str(mix, "name")!] = (members.Max(m => m.MinOut), members.Max(m => m.MaxOut), members.FirstOrDefault(m => m.Source is not null).Source);
+            var inputs = MixInputs(mix);
+            foreach (var gone in inputs.Where(n => !curveNames.Contains(n)))
+                findings.Add(new("critical", $"curve '{Str(mix, "name")}'", "MIX_INPUT_MISSING", $"Mixes the curve '{gone}', which does not exist (deleted or renamed?).", "Pick existing curves with update_fan_curve (curves)."));
+            if (inputs.Count == 0)
+                findings.Add(new("warning", $"curve '{Str(mix, "name")}'", "MIX_NO_INPUTS", "Mixes no curves.", "Pick the curves to combine with update_fan_curve (curves)."));
+        }
+        for (var pass = 0; pass < mixes.Count; pass++)
+        {
+            var changed = false;
+            foreach (var mix in mixes)
+            {
+                var members = MixInputs(mix).Select(n => curveInfo.TryGetValue(n, out var m) ? m : (MinOut: (double?)null, MaxOut: (double?)null, Source: (Source?)null)).ToList();
+                if (members.Count == 0) continue;
+                var (lo, hi) = MixRange(Str(mix["config"], "selectedMixFunction"), members.Select(m => (m.MinOut, m.MaxOut)).ToList());
+                var info = (lo, hi, members.FirstOrDefault(m => m.Source is not null).Source);
+                if (!curveInfo.TryGetValue(Str(mix, "name")!, out var old) || old != info) { curveInfo[Str(mix, "name")!] = info; changed = true; }
+            }
+            if (!changed) break;
         }
 
         // ---------------------------------------------------------- controls
@@ -334,6 +351,32 @@ internal static class SetupAnalyzer
     }
 
     private static bool Has(string text, params string[] needles) => needles.Any(text.Contains);
+
+    private static List<string> MixInputs(JsonObject mix)
+        => (mix["config"]?["selectedFanCurves"] as JsonArray ?? []).Select(x => x?.ToString()).OfType<string>().ToList();
+
+    /// <summary>
+    /// Lowest and highest output of a mix curve from its inputs' ranges, per FanControl mix function (Max, Min,
+    /// Average, Sum, Subtract: the first input minus the others), clamped to 0-100 %. A bound is null when it
+    /// depends on an input whose range is unknown (Max ignores unknown inputs, as they can only raise it).
+    /// </summary>
+    internal static (double? Min, double? Max) MixRange(string? function, IReadOnlyList<(double? Min, double? Max)> inputs)
+    {
+        static double? All(IEnumerable<double?> values, Func<IEnumerable<double>, double> f)
+            => values.ToList() is var list && list.Count > 0 && list.All(v => v is not null) ? Math.Clamp(f(list.Select(v => v!.Value)), 0, 100) : null;
+        if (inputs.Count == 0) return (null, null);
+        var mins = inputs.Select(i => i.Min);
+        var maxs = inputs.Select(i => i.Max);
+        return function?.ToLowerInvariant() switch
+        {
+            "min" => (All(mins, v => v.Min()), All(maxs, v => v.Min())),
+            "average" => (All(mins, v => v.Average()), All(maxs, v => v.Average())),
+            "sum" => (All(mins, v => v.Sum()), All(maxs, v => v.Sum())),
+            "subtract" => (All(inputs.Take(1).Select(i => i.Min).Concat(inputs.Skip(1).Select(i => i.Max)), v => v.First() - v.Skip(1).Sum()),
+                           All(inputs.Take(1).Select(i => i.Max).Concat(inputs.Skip(1).Select(i => i.Min)), v => v.First() - v.Skip(1).Sum())),
+            _ => (mins.Where(v => v is not null).Max(), maxs.Where(v => v is not null).Max()), // Max (FanControl's default)
+        };
+    }
 
     private static string? Str(JsonNode? o, string key) => o?[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
