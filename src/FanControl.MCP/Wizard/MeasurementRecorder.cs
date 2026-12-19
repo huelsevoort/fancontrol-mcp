@@ -165,7 +165,7 @@ internal sealed class MeasurementRecorder : IDisposable
         if (keys.GpuPower is not null || _nvidiaSmi is not null) cols.Add("gpu_power_w");
         cols.AddRange(keys.Temps.Select(t => $"temp {t.Name}"));
         cols.AddRange(keys.Fans.Select(f => $"rpm {f.Name}"));
-        cols.AddRange(keys.HwInfo.Select(h => h.Name).Where(n => !cols.Contains(n)));
+        cols.AddRange(keys.HwInfo.Select(h => HwInfoKey(h.Name)).Where(n => !cols.Contains(n)));
         foreach (var c in bridge.Controls(true).OfType<JsonObject>())
             if (c["name"]?.ToString() is { } n && !cols.Contains($"pct {n}")) cols.Add($"pct {n}");
         return cols;
@@ -405,6 +405,9 @@ internal sealed class MeasurementRecorder : IDisposable
     }
 
     /// <summary>Adds the selected HWiNFO readings to <paramref name="values"/>; never throws, returns the error text instead.</summary>
+    /// <summary>Metric key of a HWiNFO reading, the same in samples, summaries and CSV columns.</summary>
+    internal static string HwInfoKey(string name) => $"hwinfo {name}";
+
     internal static string? CollectHwInfo(Func<HwInfoSharedMemory.Snapshot> read, IReadOnlyList<(string Id, string Name)> wanted, Dictionary<string, double> values)
     {
         try
@@ -412,7 +415,7 @@ internal sealed class MeasurementRecorder : IDisposable
             var byId = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             foreach (var r in read().Readings) byId.TryAdd(r.Id, r.Value); // first wins if HWiNFO ever repeats an id
             foreach (var (id, name) in wanted)
-                if (byId.TryGetValue(id, out var v) && double.IsFinite(v)) values[$"hwinfo {name}"] = v;
+                if (byId.TryGetValue(id, out var v) && double.IsFinite(v)) values[HwInfoKey(name)] = v;
             return null;
         }
         catch (Exception e)

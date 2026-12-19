@@ -242,7 +242,7 @@ internal static class WizardTools
             "SSD/RAM/VRM temperatures, also for GPUs without nvidia-smi. Pass ids (or labels) to start_measurement's hwinfo_readings to record them. " +
             "Errors clearly when HWiNFO is not running or shared memory is off. Optional; nothing else needs HWiNFO.",
             Schema.Object(
-                ("filter", Schema.String("Case-insensitive text that sensor, label or unit must contain, e.g. 'power', 'NVMe', 'W'."), false),
+                ("filter", Schema.String("Case-insensitive text that type, sensor, label or unit must contain, e.g. 'power', 'NVMe', 'W'. Labels are in HWiNFO's UI language; type and unit are not."), false),
                 ("types", new JsonObject
                 {
                     ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(HwInfoSharedMemory.TypeNames.Skip(1).Select(t => (JsonNode)t).ToArray()) },
@@ -255,7 +255,7 @@ internal static class WizardTools
                 var filter = Arg.OptString(a, "filter");
                 var types = (a["types"] as JsonArray)?.Select(t => t?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var list = snap.Readings.Where(r => (types is not { Count: > 0 } || types.Contains(r.Type))
-                    && (string.IsNullOrWhiteSpace(filter) || $"{r.Sensor} {r.Label} {r.Unit}".Contains(filter, StringComparison.OrdinalIgnoreCase))).ToList();
+                    && (string.IsNullOrWhiteSpace(filter) || $"{r.Type} {r.Sensor} {r.Label} {r.Unit}".Contains(filter, StringComparison.OrdinalIgnoreCase))).ToList();
                 return new JsonObject
                 {
                     ["version"] = $"{snap.Version}.{snap.Revision}",
