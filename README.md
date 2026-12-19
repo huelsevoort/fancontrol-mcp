@@ -31,13 +31,16 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
 - Local only: binds to `127.0.0.1`, checks `Origin`, optional bearer token, optional read-only mode
 - Tested with FanControl **V289** (.NET 10) on Windows 11, desktop app and Windows service
 
-> **Status:** early release. The engine access uses FanControl internals (see [How it works](#how-it-works)); a FanControl update can
-> break those tools until the plugin is rebuilt. FanControl itself keeps running either way.
+> [!WARNING]
+> **Unofficial integration.** FanControl's official plugin API can only *add* sensors. To read and change fans, curves and
+> configs, this plugin reaches into FanControl's internals, which is why FanControl lists it under *experimental unofficial integrations*.
+> A FanControl update can therefore break most tools until a plugin release supports that version. FanControl itself keeps running,
+> and so do your fans and curves. Check the [compatibility table](#compatibility) before updating FanControl, and
+> **report plugin problems [here](https://github.com/huelsevoort/fancontrol-mcp/issues), not to FanControl.**
 
 ## Quick start
 
-Requirements: FanControl **V289+ .NET 10 edition**, [.NET 10 SDK](https://dotnet.microsoft.com/download) to build.
-FanControl V285–V288: use [release 1.1.0](https://github.com/huelsevoort/fancontrol-mcp/releases/tag/v1.1.0); V289 changed an internal type the plugin reads.
+Requirements: FanControl **V289 .NET 10 edition** (other versions: see [Compatibility](#compatibility)), [.NET 10 SDK](https://dotnet.microsoft.com/download) to build.
 
 > **.NET Framework edition is not supported.** FanControl is also distributed as a .NET Framework 4.8 build. It cannot load
 > this plugin, and the failed load aborts FanControl's whole sensor initialization (no fans, no temperatures). `install.ps1`
@@ -57,6 +60,25 @@ FanControl's `log.txt` then shows `[FanControl.MCP] MCP server listening on http
 > can only be switched off, not told to trust one file; decide yourself whether you want that.
 
 Then connect your AI client (below) and say *"Set up my fans"* or run the `setup_fan_control` prompt.
+
+## Compatibility
+
+| FanControl | Plugin release | Notes |
+|---|---|---|
+| V289 (.NET 10) | 1.2.0 | tested in desktop mode; service mode last tested on V288 |
+| V285–V288 (.NET 10) | [1.1.0](https://github.com/huelsevoort/fancontrol-mcp/releases/tag/v1.1.0) | V289 changed an internal type the plugin reads |
+| newer than V289 | untested | may work; if not, see below |
+| .NET Framework 4.8 edition | none | cannot load the plugin, see above |
+
+**After a FanControl update**, ask your assistant for `get_status`. `engineAttached: true` means everything works.
+With `engineAttached: false`, `engineError` says why, and only the tools that use FanControl's internals fail (see
+[What uses which API](#what-uses-which-api)). Nothing else breaks: FanControl keeps controlling your fans with your saved curves,
+and the plugin changes nothing. Then:
+
+1. Run `install.ps1` again. A rebuild against the new FanControl is enough when only minor internal details changed.
+2. If the build fails or `engineAttached` stays `false`, go back to the last FanControl version in the table or wait for a
+   plugin release, and [open an issue](https://github.com/huelsevoort/fancontrol-mcp/issues) with the FanControl version and `engineError`.
+3. To take the plugin out completely: `install.ps1 -Uninstall`.
 
 ## Connecting clients
 
@@ -291,7 +313,23 @@ Set `"checkForUpdates": false` to turn it off.
 
 ## How it works
 
-FanControl's official plugin API (`IPlugin`/`IPlugin2`/`IPlugin3`) can only *add* sensors. To read and control everything, the plugin
+### What uses which API
+
+FanControl's official plugin API (`IPlugin`/`IPlugin2`/`IPlugin3`, `IPluginSensorsContainer`) lets a plugin *provide* temperature
+sensors, fan sensors and controls. It has no way to read other sensors, drive other fans, or see or change curves and configs.
+
+| Uses | Tools | After an incompatible FanControl update |
+|---|---|---|
+| official plugin API only | `set_virtual_sensor`, the `MCP Virtual N` sensors | keep working |
+| no FanControl access | `get_status`, `get_fan_curve_guide`, `get_system_profile`, `save_system_profile`, `list_hwinfo_sensors`, prompts | keep working |
+| FanControl internals | everything else: reading sensors, fans, controls and curves, all changes, configs, restore points, measurements, wizard detection and proposals | return an error naming the cause |
+
+A build that uses only the official API would be little more than the virtual sensors, so there is no separate "lite" version:
+the plugin falls back to exactly that by itself when it cannot reach FanControl's engine.
+
+### Engine access
+
+To read and control everything, the plugin
 finds the running `FanControlEngine` in its own process: FanControl subscribes to the plugin's `IPlugin3.RefreshRequested` event,
 and the chain of event subscribers leads `PluginBackendProvider → ComputerAccessLayer → FanControlEngine`. The search is limited to
 FanControl's own types and works in desktop and service mode. Writes go through FanControl's own configuration objects
@@ -302,8 +340,8 @@ The MCP server is a small hand-written Streamable HTTP implementation (no ASP.NE
 JSON responses, SSE responses when the server needs to ask the client (elicitation), MCP Apps resources (`ui://`, `text/html;profile=mcp-app`).
 Protocol versions 2024-11-05 to 2025-11-25.
 
-**Limitations:** the engine tools depend on FanControl internals (public types in `FanControl.Library.dll`); after a FanControl update
-they may return an error until rebuilt against the new version (`install.ps1`). Virtual sensors keep working. The 2026-07-28 MCP
+**Limitations:** the engine tools depend on FanControl internals (types in `FanControl.Library.dll` and private field names of the
+engine), see [Compatibility](#compatibility). The 2026-07-28 MCP
 revision (stateless, `input_required`) is not implemented yet; clients fall back to 2025-11-25.
 
 ## Development
