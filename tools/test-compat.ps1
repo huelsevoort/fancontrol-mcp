@@ -17,8 +17,10 @@
 .PARAMETER Live
     Then also start the real FanControl of the target version with the plugin in its Plugins folder, as a user installs it:
     first the desktop app, then (from V268 on) the Windows service. The SmokeTest runs against each one's MCP endpoint and
-    checks that the plugin found FanControl's engine in that mode. Needs Windows and admin rights (FanControl loads its
-    hardware driver, and the service is registered with sc.exe); stops every FanControl it started. No fans are needed.
+    checks that the plugin found FanControl's engine in that mode. Needs Windows and admin rights: FanControl loads its
+    hardware driver, the service is registered with sc.exe, and from V261 on the PawnIO driver FanControl ships is installed
+    if it is missing (FanControl otherwise waits for a click on its install dialog). Stops every FanControl it started.
+    No fans are needed.
 
 .PARAMETER NoBuild
     Reuse the build in <WorkDir>\build instead of building (CI builds once and tests that output on every version).
@@ -155,6 +157,23 @@ function Invoke-LiveSmokeTest([string]$mode) {
     dotnet (Join-Path $run 'SmokeTest.dll') $endpoint --expect-mode $mode | Out-Host
     return -not $LASTEXITCODE
 }
+
+# From V261 on, FanControl asks to install its PawnIO hardware driver before it loads plugins, and waits for a click. A user
+# has it installed after the first start; install it here the same way, from the setup FanControl ships, so no dialog waits.
+function Install-PawnIo {
+    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO') { return }
+    $library = [System.Reflection.Assembly]::LoadFile((Join-Path $targetFc 'FanControl.Library.dll'))
+    $resource = $library.GetManifestResourceNames() | Where-Object { $_ -like '*PawnIO_setup.exe' } | Select-Object -First 1
+    if (-not $resource) { Write-Host "FanControl V$FanControl ships no PawnIO driver (before V261)"; return }
+    $setup = Join-Path $WorkDir 'PawnIO_setup.exe'
+    $stream = $library.GetManifestResourceStream($resource)
+    $file = [System.IO.File]::Create($setup)
+    try { $stream.CopyTo($file) } finally { $file.Dispose(); $stream.Dispose() }
+    Write-Host "Installing the PawnIO driver from FanControl V$FanControl, as FanControl's own dialog does"
+    $p = Start-Process $setup -ArgumentList '-install', '-silent' -Wait -PassThru
+    if ($p.ExitCode) { throw "PawnIO setup failed with exit code $($p.ExitCode)." }
+}
+Install-PawnIo
 
 # A fresh copy as a user unpacks it, with only the plugin DLL in Plugins (its FanControl references come from FanControl).
 $app = Join-Path $WorkDir "app-$FanControl"
