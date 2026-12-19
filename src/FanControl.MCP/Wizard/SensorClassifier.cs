@@ -24,6 +24,7 @@ internal static class SensorClassifier
     public const double MinPlausible = -10;     // °C
     public const double MaxPlausible = 125;     // °C
     public const double TailFraction = 0.3;     // share of a phase used as its settled level
+    public const int FullPhaseSamples = 10;     // samples per phase for full confidence; fewer scale it down (min. 30 %)
     private static readonly double[] Placeholders = [0, -1, 127, 128, 255, -127, -128];
 
     public sealed record Point(string Phase, IReadOnlyDictionary<string, double> Values);
@@ -89,14 +90,21 @@ internal static class SensorClassifier
         if (impossible) flags.Add("impossible_value");
         if (vals.Count >= 3 && vals.All(v => Math.Abs(v - Math.Round(v)) < 1e-6) && Steps(vals) is >= 2) flags.Add("coarse_resolution");
 
-        if (max - min < ConstantRange && vals.Count >= 3)
+        var isRef = key is "cpu_temp_c" or "gpu_temp_c";
+        // A constant only means "stuck/pseudo" if the loads demonstrably heated the system (a reference rose);
+        // without that, a real sensor may simply have had nothing to react to.
+        var loadMoved = refCpu >= MinRise || refGpu >= MinRise;
+        var constant = !isRef && max - min < ConstantRange && vals.Count >= 3;
+        if (constant && !loadMoved) flags.Add("constant");
+
+        if (constant && loadMoved)
         {
             var round = Math.Abs(min - Math.Round(min / 5) * 5) < 0.05 || Placeholders.Any(p => Math.Abs(min - p) < 0.05);
             flags.Add(round ? "constant_round_value" : "constant");
             cls = round ? "pseudo_sensor" : "stuck";
             role = round ? "Probably a limit/threshold or placeholder, not a measurement (constant round value)."
                          : "Not updating (stuck) or a disconnected probe.";
-            conf = vals.Count >= 10 ? 0.9 : 0.6;
+            conf = 0.9;
         }
         else if (impossible)
         {
@@ -116,8 +124,14 @@ internal static class SensorClassifier
             var noisy = noise >= NoisyDelta;
             if (noisy) flags.Add("noisy");
 
-            if (key == "cpu_temp_c") { cls = "follows_cpu"; role = "CPU temperature (reference)."; conf = 1; }
-            else if (key == "gpu_temp_c") { cls = "follows_gpu"; role = "GPU temperature (reference)."; conf = 1; }
+            if (isRef)
+            {
+                var own = key == "cpu_temp_c" ? dCpu : dGpu;
+                cls = key == "cpu_temp_c" ? "follows_cpu" : "follows_gpu";
+                role = (key == "cpu_temp_c" ? "CPU" : "GPU") + " temperature (reference)." + (own >= threshold ? ""
+                    : own is null ? $" No {(key == "cpu_temp_c" ? "CPU" : "GPU")} load phase to confirm it." : " It did not rise under its own load: check the load phase.");
+                conf = own >= threshold ? 0.95 : own is null ? 0.5 : 0.35;
+            }
             else if (fCpu && fGpu)
             {
                 cls = "follows_both";
@@ -151,19 +165,23 @@ internal static class SensorClassifier
                 cls = dCpu is null && dGpu is null ? "unknown" : "unresponsive";
                 role = cls == "unknown" ? "No load phases to compare against."
                                         : "Hardly reacts to CPU or GPU load: room/intake ambient, storage or a sensor far from heat sources.";
-                conf = 0.5;
+                if (constant) role += " Constant during the whole measurement, but the loads did not heat the system enough to call it stuck.";
+                conf = constant ? 0.3 : 0.5;
             }
 
             // Confidence: needs both load phases, clear margins, enough samples; noise lowers it.
-            if (cls is "follows_both" or "follows_cpu" or "follows_gpu" or "unresponsive" && key is not ("cpu_temp_c" or "gpu_temp_c"))
+            if (cls is "follows_both" or "follows_cpu" or "follows_gpu" or "unresponsive" && !isRef)
             {
-                var margin = Math.Min(Math.Abs((dCpu ?? 0) - threshold), Math.Abs((dGpu ?? 0) - threshold));
                 if (dCpu is null || dGpu is null) conf -= 0.25;
-                if (margin >= threshold) conf += 0.15;
+                else if (Math.Min(Math.Abs(dCpu.Value - threshold), Math.Abs(dGpu.Value - threshold)) >= threshold) conf += 0.15;
                 if (noisy) conf -= 0.2;
-                if (vals.Count < 15) conf -= 0.15;
             }
         }
+
+        // Few samples per phase make every verdict shaky.
+        var perPhase = SamplesPerPhase(series, key, [idle, cpu, gpu]);
+        o["samplesPerPhase"] = perPhase;
+        if (perPhase < FullPhaseSamples) conf *= Math.Max(0.3, (double)perPhase / FullPhaseSamples);
 
         o["class"] = cls;
         o["role"] = role;
@@ -171,6 +189,15 @@ internal static class SensorClassifier
         o["flags"] = flags;
         o["usableAsCurveSource"] = cls is not ("pseudo_sensor" or "stuck" or "invalid" or "noisy") && !flags.Any(f => f!.ToString() == "noisy");
         return o;
+    }
+
+    /// <summary>Fewest samples of <paramref name="key"/> in any of the used phases (all phases if none was identified).</summary>
+    private static int SamplesPerPhase(IReadOnlyList<Point> series, string key, string?[] phases)
+    {
+        var used = phases.OfType<string>().ToList();
+        var counts = series.Where(p => p.Values.ContainsKey(key) && (used.Count == 0 || used.Contains(p.Phase)))
+            .GroupBy(p => p.Phase).Select(g => g.Count()).ToList();
+        return counts.Count == 0 ? 0 : counts.Min();
     }
 
     private static bool IsTemperature(string key) => key is "cpu_temp_c" or "gpu_temp_c" || key.StartsWith("temp ", StringComparison.Ordinal);

@@ -738,6 +738,37 @@ void SensorClassifierTests()
     var unknownPhase = false;
     try { FanControl.MCP.Wizard.SensorClassifier.Classify(series, cpu: "nope"); } catch (FanControl.MCP.Mcp.ToolException) { unknownPhase = true; }
     Check("classify: unknown phase label -> tool error", unknownPhase);
+
+    // Review of #13: references are never pseudo sensors, constants need a load that moved a reference, confidence follows the evidence.
+    JsonObject Sensor(JsonObject res, string n) => res["sensors"]!.AsArray().OfType<JsonObject>().First(o => o["sensor"]!.ToString() == n);
+    double Conf(JsonObject res, string n) => Sensor(res, n)["confidence"]!.GetValue<double>();
+    var full = Conf(r, "VRM MOS");
+
+    // GPU idles at a flat 35 °C during idle and CPU load (no GPU phase): still the GPU reference, usable, low confidence.
+    var noGpu = series.Where(p => p.Phase != "C").Select(p => new FanControl.MCP.Wizard.SensorClassifier.Point(p.Phase,
+        new Dictionary<string, double>(p.Values) { ["gpu_temp_c"] = 35, ["temp Real35"] = 35 })).ToList();
+    var r3 = FanControl.MCP.Wizard.SensorClassifier.Classify(noGpu);
+    Check("classify: flat GPU reference not a pseudo sensor", Cls3("gpu_temp_c") == "follows_gpu" && Sensor(r3, "gpu_temp_c")["usableAsCurveSource"]!.GetValue<bool>() && Conf(r3, "gpu_temp_c") <= 0.5,
+        Sensor(r3, "gpu_temp_c").ToJsonString());
+    Check("classify: missing GPU phase lowers confidence, no margin bonus", Cls3("VRM MOS") == "follows_cpu" && Conf(r3, "VRM MOS") <= 0.5 && Conf(r3, "VRM MOS") < full,
+        $"{Conf(r3, "VRM MOS")} vs {full}");
+    Check("classify: CPU reference confident when it rose", Conf(r3, "cpu_temp_c") >= 0.9, Sensor(r3, "cpu_temp_c").ToJsonString());
+    string Cls3(string n) => Sensor(r3, n)["class"]!.ToString();
+
+    // Only an idle phase: nothing moved, so a flat 35 °C sensor is not called stuck/pseudo, and the CPU reference is unconfirmed.
+    var idleOnly = Enumerable.Range(0, 20).Select(i => new FanControl.MCP.Wizard.SensorClassifier.Point("idle",
+        new Dictionary<string, double> { ["cpu_temp_c"] = 40 + (i % 3) * 0.5, ["temp Real35"] = 35 })).ToList();
+    var r4 = FanControl.MCP.Wizard.SensorClassifier.Classify(idleOnly);
+    var real = Sensor(r4, "Real35");
+    Check("classify: single phase, constant 35 °C stays usable", real["class"]!.ToString() == "unknown" && real["usableAsCurveSource"]!.GetValue<bool>()
+        && real["flags"]!.AsArray().Any(f => f!.ToString() == "constant") && real["confidence"]!.GetValue<double>() <= 0.3, real.ToJsonString());
+    Check("classify: single phase, CPU reference unconfirmed", Conf(r4, "cpu_temp_c") <= 0.5, Sensor(r4, "cpu_temp_c").ToJsonString());
+
+    // One sample per phase: same shape, much lower confidence.
+    var one = new[] { ("A", 0), ("B", 39), ("C", 39) }.Select(x => series.Where(p => p.Phase == x.Item1).ElementAt(x.Item2)).ToList();
+    var r5 = FanControl.MCP.Wizard.SensorClassifier.Classify(one);
+    Check("classify: one sample per phase -> low confidence", Sensor(r5, "VRM MOS")["samplesPerPhase"]!.GetValue<int>() == 1 && Conf(r5, "VRM MOS") <= 0.3
+        && Conf(r5, "cpu_temp_c") <= 0.3, $"{Conf(r5, "VRM MOS")} / {Conf(r5, "cpu_temp_c")}");
 }
 
 
