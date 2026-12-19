@@ -20,8 +20,18 @@ warning fails CI; a plain `dotnet build` (and `install.ps1` on a user's PC) only
 never stop an install.
 
 ```powershell
-./tools/test-compat.ps1 -FanControl 289       # or 257, or latest
+./tools/test-compat.ps1 -FanControl 289                    # or 257, or latest
+./tools/test-compat.ps1 -FanControl 289 -StartFanControl   # + start test (admin)
 ```
+
+`-StartFanControl` adds the start test: it starts that real FanControl with the plugin, first as desktop app, then (V268 and
+later) as Windows service, and runs the SmokeTest against each with `--expect-mode`, `--no-hardware` and `--timeout 60` (right after the start, a busy desktop app answered `detect_hardware` once after more than 10 s). It needs admin
+rights, registers and deletes the service `FanControl.Service`, and installs the PawnIO driver that FanControl ships if it is
+missing: since V261, FanControl's PawnIO install dialog comes before plugins load and waits for a click. It refuses to
+start while a FanControl runs, its service is registered or port 48620 is in use, and stops only the FanControl it started. Two quirks it works around: the SmokeTest's `save_config`
+tests can leave its own folder without its `.json` files (seen on V261), so the start test runs a fresh copy; and the desktop app of
+V268–V281 deletes `FanControl.Service.deps.json` and `FanControl.Service.runtimeconfig.json` on its first start from an
+unpacked ZIP, after which the service no longer starts from that folder. Each mode therefore starts from a fresh copy.
 
 `tools/fan-logger.ps1` and `tools/summarize-log.ps1` log and summarise temperatures, fans, load and clocks to CSV outside of MCP.
 
@@ -30,7 +40,7 @@ never stop an install.
 | Workflow | When | What |
 |---|---|---|
 | `ci.yml` | every PR and push to `main` | `test-compat.ps1` on the oldest and newest tested FanControl; its `ci` job is the required check on `main` |
-| `compat.yml` | called by the two below, or by hand | builds once against V257 and runs that build on **every** FanControl release from V257 on (found automatically); also builds against the newest FanControl and tests there |
+| `compat.yml` | called by the two below, or by hand | builds once against V257 and runs that build on **every** FanControl release from V257 on (found automatically), with the start test; also builds against the newest FanControl and tests there. By hand, `versions` limits it to a list such as `261,289` |
 | `fancontrol-weekly.yml` | Mondays, or by hand | `compat.yml`; opens an issue when it fails, and one when a newer FanControl than `ci.yml`'s passes |
 | `release.yml` | a pushed tag `vX.Y.Z` | checks the tag against `<Version>` in the csproj, runs `compat.yml`, and opens a **draft** release with exactly the tested V257 build |
 

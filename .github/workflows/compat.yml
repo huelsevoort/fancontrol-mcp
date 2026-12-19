@@ -11,6 +11,11 @@ on:
         description: Newest FanControl version number
         value: ${{ jobs.versions.outputs.newest }}
   workflow_dispatch:
+    inputs:
+      versions:
+        description: Only these FanControl versions, e.g. 257,289 (empty = every version from V257)
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -26,10 +31,12 @@ jobs:
       - id: list
         env:
           GH_TOKEN: ${{ github.token }}
+          ONLY: ${{ inputs.versions }}
         run: |
           versions=$(gh api --paginate repos/Rem0o/FanControl.Releases/releases --jq '.[]
             | (.tag_name | ltrimstr("V")) as $v | select($v | test("^[0-9]+$")) | select(($v | tonumber) >= 257)
             | select(any(.assets[]; .name == "FanControl_\($v)_net_10_0.zip")) | $v' | sort -n | jq -R . | jq -s -c .)
+          if [ -n "$ONLY" ]; then versions=$(echo "$versions" | jq -c --arg only "$ONLY" '[.[] | select(. as $v | $only | split(",") | map(gsub(" "; "")) | index($v))]'); fi
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
           echo "newest=$(echo "$versions" | jq -r '.[-1]')" >> "$GITHUB_OUTPUT"
           echo "FanControl versions: $versions"
@@ -75,9 +82,18 @@ jobs:
         with:
           name: build-v257
           path: .compat/build
-      - name: Run the V257 build on V${{ matrix.fancontrol }}
+      - name: Run the V257 build on V${{ matrix.fancontrol }}, then in the real FanControl
         shell: pwsh
-        run: ./tools/test-compat.ps1 -FanControl ${{ matrix.fancontrol }} -NoBuild
+        run: ./tools/test-compat.ps1 -FanControl ${{ matrix.fancontrol }} -NoBuild -StartFanControl
+      - name: Keep screenshots of a failed start test
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: start-v${{ matrix.fancontrol }}
+          path: .compat/*.png
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
 
   build-newest:
     name: Build against V${{ needs.versions.outputs.newest }}

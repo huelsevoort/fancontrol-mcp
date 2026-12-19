@@ -8,6 +8,8 @@ using FanControl.Plugins;
 
 var remote = args.FirstOrDefault(a => a.StartsWith("http", StringComparison.OrdinalIgnoreCase));
 var write = args.Contains("--write");
+// A machine without fan or temperature hardware (the start test on a CI runner): hardware checks only need a valid answer.
+var noHardware = args.Contains("--no-hardware");
 var token = args.SkipWhile(a => a != "--token").Skip(1).FirstOrDefault();
 var failures = 0;
 
@@ -34,7 +36,9 @@ else
     url = remote;
 }
 
-using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+// --timeout <s>: the start test right after FanControl's start, while its UI is still busy, gives tools longer (as clients do).
+var timeout = int.TryParse(args.SkipWhile(a => a != "--timeout").Skip(1).FirstOrDefault(), out var timeoutArg) ? timeoutArg : 10;
+using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(timeout) };
 if (token is not null) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 var nextId = 1;
 
@@ -116,6 +120,13 @@ try
 
     var status = await Call("get_status");
     Check("get_status", status?["isError"]?.GetValue<bool>() == false);
+    // test-compat.ps1 -StartFanControl: the plugin was loaded by a real FanControl and must have found its engine in that mode.
+    if (args.SkipWhile(a => a != "--expect-mode").Skip(1).FirstOrDefault() is { } expectMode)
+    {
+        var st = status?["structuredContent"];
+        Check($"engine attached in {expectMode} mode", st?["engineAttached"]?.GetValue<bool>() == true && st?["mode"]?.GetValue<string>() == expectMode,
+            $"mode={st?["mode"]}, fanControlVersion={st?["fanControlVersion"]}, engineError={st?["engineError"]}");
+    }
 
     var snapshot = await Call("get_snapshot");
     if (remote is null)
@@ -163,11 +174,13 @@ try
     if (remote is not null)
     {
         var detect = await Call("detect_hardware");
-        Check("detect_hardware", detect?["structuredContent"]?["cpu"]?["name"] is not null, detect?["structuredContent"]?["cpu"]?["name"]?.ToString() ?? "");
+        Check("detect_hardware", noHardware ? detect?["structuredContent"]?["cpu"] is JsonObject : detect?["structuredContent"]?["cpu"]?["name"] is not null,
+            detect?["structuredContent"]?["cpu"]?["name"]?.ToString() ?? "");
         var wizard = await Call("setup_wizard");
         Check("setup_wizard has 7 steps", wizard?["structuredContent"]?["steps"]?.AsArray().Count == 7);
         var plan = await Call("propose_baseline_config", new JsonObject { ["goal"] = "quiet_no_perf_loss" });
-        Check("propose_baseline_config", plan?["structuredContent"]?["actions"]?.AsArray().Count > 0 && plan?["structuredContent"]?["planId"] is not null);
+        Check("propose_baseline_config", (noHardware ? plan?["structuredContent"]?["actions"] is JsonArray : plan?["structuredContent"]?["actions"]?.AsArray().Count > 0)
+            && plan?["structuredContent"]?["planId"] is not null);
         var hw = await Call("list_hardware_sensors");
         Check("list_hardware_sensors", hw?["isError"]?.GetValue<bool>() == false);
     }
