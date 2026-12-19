@@ -8,6 +8,12 @@ dotnet run --project tests/SmokeTest -- http://127.0.0.1:48620/mcp --elicit   # 
 dotnet run --project tests/SmokeTest -- http://127.0.0.1:48620/mcp --write --control <controlId> --curve "<curve>"   # + reversible writes
 ```
 
+Release builds reference the oldest supported FanControl, so the DLL loads on every newer one (see
+[Compatibility](../README.md#compatibility)): unpack FanControl V257's .NET 10 ZIP from
+[FanControl.Releases](https://github.com/Rem0o/FanControl.Releases/releases/tag/V257) and build with
+`dotnet build src/FanControl.MCP -c Release -p:FanControlDir=<that folder>`. To check another FanControl version, point
+`FanControlDir` and the `FANCONTROL_DIR` environment variable of the SmokeTest at its unpacked ZIP.
+
 `tools/fan-logger.ps1` and `tools/summarize-log.ps1` log and summarise temperatures, fans, load and clocks to CSV outside of MCP.
 
 ## Layout
