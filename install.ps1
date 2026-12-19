@@ -70,7 +70,11 @@ if (-not (Test-Admin)) {
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-FanControlDir", "`"$FanControlDir`"")
     if ($NoRestart) { $argList += "-NoRestart" }
     if ($Uninstall) { $argList += "-Uninstall" }
-    $p = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
+    # Not -Wait: it also waits for every process the elevated script starts, so with the FanControl
+    # desktop app running the script would only return once FanControl is closed again.
+    $p = Start-Process powershell -Verb RunAs -ArgumentList $argList -PassThru
+    $null = $p.Handle   # keep the handle so ExitCode is available after the process has exited
+    $p.WaitForExit()
     exit $p.ExitCode
 }
 
