@@ -119,7 +119,8 @@ internal static class SetupWizard
                 "(e.g. {\"goal\":{\"primary\":\"quiet_no_perf_loss\"}}; fans as an array of objects keyed by controlId). " +
                 "After the fans step, offer a listening test (listening_test) for the fans the user hears most; its noise limits cap the curves' quiet range. " +
                 "When all required answers are present, call propose_baseline_config, explain the plan, and apply it only after the user agrees. " +
-                "Then validate under real load with start_measurement (guarded) before suggesting save_config.",
+                "Then validate under real load with start_measurement (guarded) before suggesting save_config. " +
+                "If the board has unnamed or implausible temperature sensors, identify them first with classify_sensors (idle / CPU load / GPU load measurement).",
             ["complete"] = next is null,
             ["nextStep"] = next?["id"]?.DeepClone(),
             ["steps"] = steps,

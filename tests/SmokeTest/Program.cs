@@ -96,6 +96,12 @@ try
     var toolNames = tools?["result"]?["tools"]?.AsArray().Select(t => t?["name"]?.GetValue<string>()).ToList() ?? [];
     Check("tools/list", toolNames.Count >= 10, string.Join(", ", toolNames));
 
+    var toolList = tools?["result"]?["tools"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
+    bool HasArgs(string tool, params string[] names) =>
+        toolList.FirstOrDefault(t => t["name"]?.GetValue<string>() == tool)?["inputSchema"]?["properties"] is JsonObject p && names.All(p.ContainsKey);
+    Check("get_snapshot / list tools offer filter + detail", HasArgs("get_snapshot", "include_hidden", "filter", "detail") && HasArgs("list_fan_curves", "filter", "detail")
+        && HasArgs("list_temperatures", "filter", "detail") && HasArgs("list_fans", "filter", "detail") && HasArgs("list_controls", "filter", "detail"));
+
     var unknown = await Rpc("does/not/exist");
     Check("unknown method -> -32601", unknown?["error"]?["code"]?.GetValue<int>() == -32601);
 
@@ -142,7 +148,15 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); ListeningSafetyTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); ListeningSafetyTests(); TestSeriesTests(); SensorClassifierTests(); HwInfoTests(); MeasurementFileTests(); }
+    if (remote is null)
+    {
+        // Without HWiNFO the tool answers with a clear error instead of failing the session; with HWiNFO it lists readings.
+        var hwi = await Call("list_hwinfo_sensors", new JsonObject { ["filter"] = "power" });
+        Check("list_hwinfo_sensors fails soft or lists", hwi?["isError"]?.GetValue<bool>() == true
+            ? hwi?["content"]?[0]?["text"]?.GetValue<string>().Contains("HWiNFO") == true
+            : hwi?["structuredContent"]?["readings"] is JsonArray);
+    }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -444,6 +458,10 @@ void AnalyzerTests()
           {"name":"Auto floor","type":"AutoFanCurve","currentOutput":30,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":30,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Auto zero","type":"AutoFanCurve","currentOutput":0,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":0,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Trigger floor","type":"TriggerFanCurve","currentOutput":35,"config":{"selectedTempSource":"Time/CPU Avg.","idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
+          {"name":"Outer avg","type":"MixFanCurve","config":{"selectedFanCurves":["Max mix","Trigger floor"],"selectedMixFunction":"Average"}},
+          {"name":"Min mix","type":"MixFanCurve","config":{"selectedFanCurves":["Trigger floor","Auto zero"],"selectedMixFunction":"Min"}},
+          {"name":"Max mix","type":"MixFanCurve","config":{"selectedFanCurves":["Trigger floor","Auto zero"],"selectedMixFunction":"Max"}},
+          {"name":"Mix gone","type":"MixFanCurve","config":{"selectedFanCurves":["Smooth","Deleted curve"],"selectedMixFunction":"Max"}},
           {"name":"Trigger no source","type":"TriggerFanCurve","config":{"idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
           {"name":"Gone source","type":"GraphFanCurve","config":{"points":[{"x":30,"y":30},{"x":80,"y":100}],"selectedTempSource":"/does/not/exist","hysteresisConfig":{"hysteresisValueUp":2,"hysteresisValueDown":2,"responseTimeUp":3,"responseTimeDown":3,"ignoreHysteresisAtLimits":true}}}
         ]
@@ -456,7 +474,10 @@ void AnalyzerTests()
           {"id":"c/case","name":"Intake Front","enabled":true,"manualControl":false,"fanCurve":"Gone source","stepUp":8,"stepDown":4,"start":10,"stop":5},
           {"id":"c/cpu2","name":"CPU Fan 2","enabled":true,"manualControl":false,"fanCurve":"Auto floor","pairedFanSensorId":"f/5","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
           {"id":"c/rad2","name":"Radiator Bottom","enabled":true,"manualControl":false,"fanCurve":"Auto zero","pairedFanSensorId":"f/6","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
-          {"id":"c/cpu3","name":"CPU Fan 3","enabled":true,"manualControl":false,"fanCurve":"Trigger floor","pairedFanSensorId":"f/7","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
+          {"id":"c/cpu3","name":"CPU Fan 3","enabled":true,"manualControl":false,"fanCurve":"Trigger floor","pairedFanSensorId":"f/7","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu4","name":"CPU Fan 4","enabled":true,"manualControl":false,"fanCurve":"Min mix","pairedFanSensorId":"f/8","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu5","name":"CPU Fan 5","enabled":true,"manualControl":false,"fanCurve":"Max mix","pairedFanSensorId":"f/9","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu6","name":"CPU Fan 6","enabled":true,"manualControl":false,"fanCurve":"Outer avg","pairedFanSensorId":"f/10","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
         ]
         """)!.AsArray();
 
@@ -480,6 +501,18 @@ void AnalyzerTests()
     Check("analyzer: unused curve", HasCode("CURVE_UNUSED", "curve 'Unused'"));
     Check("analyzer: auto curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 2'"));
     Check("analyzer: auto curve at 0 % flagged", HasCode("ZERO_RPM_CRITICAL", "control 'Radiator Bottom'"));
+    Check("analyzer: mix curve with a missing input", HasCode("MIX_INPUT_MISSING", "curve 'Mix gone'"));
+    Check("analyzer: Min mix with a 0 % input can stop a CPU fan", HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 4'"));
+    Check("analyzer: Max mix keeps the higher floor", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 5'"));
+    Check("analyzer: mix of a mix listed before it gets its floor", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 6'"));
+    {
+        (double?, double?) R(string fn, params (double?, double?)[] i) => FanControl.MCP.SetupAnalyzer.MixRange(fn, i);
+        Check("analyzer: mix range per function",
+            R("Max", (35, 100), (0, 100)) == (35, 100) && R("Min", (35, 100), (0, 60)) == (0, 60) && R("Average", (30, 100), (10, 60)) == (20, 80)
+            && R("Sum", (30, 80), (40, 60)) == (70, 100) && R("Subtract", (50, 100), (10, 30)) == (20, 90) && R("Subtract", (20, 40), (30, 50)) == (0, 10)
+            && R("Min", (35, 100), (null, null)) == (null, null) && R("Max", (35, 100), (null, null)) == (35, 100),
+            $"{R("Min", (35, 100), (0, 60))} {R("Average", (30, 100), (10, 60))} {R("Sum", (30, 80), (40, 60))} {R("Subtract", (50, 100), (10, 30))} {R("Subtract", (20, 40), (30, 50))}");
+    }
     Check("analyzer: trigger curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 3'"));
     Check("analyzer: trigger curve without source", HasCode("SOURCE_NONE", "curve 'Trigger no source'"));
     Check("analyzer: critical first", result["findings"]![0]!["severity"]!.GetValue<string>() == "critical");
@@ -531,6 +564,324 @@ void MeasurementKeyTests()
 
     var named = FanControl.MCP.Wizard.MeasurementRecorder.Named([("a", "Temperature"), ("b", "Temperature"), ("c", "DIMM #1")]);
     Check("measurement: duplicate names get their id", named[1].Name == "Temperature (b)" && named[0].Name == "Temperature" && named[2].Name == "DIMM #1");
+}
+
+// Structured test series: plan order, heat soak, fan effect candidates, and the phase comparison on synthetic data.
+void TestSeriesTests()
+{
+    var detection = JsonNode.Parse("""
+        {
+          "gpus":[{"name":"NVIDIA GeForce RTX 2070","integrated":false}],
+          "controls":[
+            {"controlId":"/lpc/c/control/0","name":"CPU Fan","percent":40,"connected":true},
+            {"controlId":"/lpc/c/control/1","name":"Front","percent":35,"connected":true},
+            {"controlId":"/lpc/c/control/2","name":"AIO Pump","percent":100,"connected":true},
+            {"controlId":"/lpc/c/control/3","name":"Rear","percent":98,"connected":true},
+            {"controlId":"/lpc/c/control/4","name":"Empty","percent":30,"connected":false},
+            {"controlId":"/lpc/c/control/5","name":"Fan #6","percent":60,"connected":true},
+            {"controlId":"/lpc/c/control/6","name":"Top","percent":40,"connected":true}
+          ]
+        }
+        """)!.AsObject();
+    var profileWithPump = JsonNode.Parse("""{"fans":[{"controlId":"/LPC/C/CONTROL/5","position":"pump"}]}""")!.AsObject();
+    var plan = FanControl.MCP.Wizard.TestSeries.Plan(detection, fanEffect: true, temperatureSensors: ["/nvme/0/temperature/0"], profile: profileWithPump);
+    var labels = plan["phases"]!.AsArray().Select(p => p!["phase"]!.ToString()).ToList();
+    Check("test series: order with cool-downs and fan effect inside the combined load",
+        labels.SequenceEqual(["TS idle", "TS cpu", "TS cool cpu", "TS gpu", "TS cool gpu", "TS both", "TS fx CPU Fan", "TS both again 1", "TS fx Front", "TS both again 2", "TS fx Top", "TS cool both", "TS ssd", "TS cool ssd", "TS ram", "TS cool ram"]),
+        string.Join(" | ", labels));
+    var loads = plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "load" && !p["phase"]!.ToString().Contains(" again")).ToList();
+    Check("test series: every load phase ≥ 10 min (heat soak)", loads.Count == 5 && loads.All(p => p!["minutes"]!.GetValue<int>() >= 10));
+    var fx = plan["fanEffectControls"]!.AsArray().Select(c => c!["name"]!.ToString()).ToList();
+    Check("test series: labels unique (Summary groups by label)", labels.Distinct().Count() == labels.Count);
+    Check("test series: fan effect and recovery phases outlast their skip",
+        plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "fan_effect" || p["phase"]!.ToString().Contains(" again"))
+            .All(p => p!["minutes"]!.GetValue<int>() * 60 >= FanControl.MCP.Wizard.TestSeries.SkipFor(p["phase"]!.ToString(), 300) + 120)
+        && FanControl.MCP.Wizard.TestSeries.SkipFor("TS both", 300) == 300 && FanControl.MCP.Wizard.TestSeries.SkipFor("TS fx Front", 300) == 120
+        && FanControl.MCP.Wizard.TestSeries.SkipFor("TS both again 2", 60) == 60);
+    Check("test series: every fan effect phase hands the output back",
+        plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "fan_effect").All(p => p!["afterwards"]!.ToString().Contains("set_fan_automatic(\"" + p["controlId"] + "\")")));
+    Check("test series: fan effect skips pumps (name and profile), disconnected and ~100 % outputs, only raises", fx.SequenceEqual(["CPU Fan", "Front", "Top"])
+        && plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "fan_effect").All(p => p!["raiseTo"]!.GetValue<int>() == 100), string.Join(", ", fx));
+    var instr = string.Join("\n", plan["instructions"]!.AsArray().Select(i => i!.ToString()));
+    Check("test series: instructions keep the guard on and record extra sensors",
+        instr.Contains("guard=true") && instr.Contains("/nvme/0/temperature/0") && instr.Contains("save_config") && instr.Contains("abandoned") && plan["totalMinutes"]!.GetValue<int>() == plan["phases"]!.AsArray().Sum(p => p!["minutes"]!.GetValue<int>()));
+    var noGpu = FanControl.MCP.Wizard.TestSeries.Plan(JsonNode.Parse("""{"gpus":[{"name":"Radeon iGPU","integrated":true}],"controls":[]}""")!.AsObject(),
+        ["cpu", "gpu", "both"], loadMinutes: 3, lang: "de");
+    var noGpuLabels = noGpu["phases"]!.AsArray().Select(p => p!["phase"]!.ToString()).ToList();
+    Check("test series: no dGPU drops GPU scenarios, minimum 10 min, German", noGpuLabels.SequenceEqual(["TS idle", "TS cpu", "TS cool cpu"])
+        && noGpu["phases"]![1]!["minutes"]!.GetValue<int>() == 10 && noGpu["title"]!.ToString().StartsWith("Strukturierte"), string.Join(" | ", noGpuLabels));
+    bool threw = false;
+    try { FanControl.MCP.Wizard.TestSeries.Plan(detection, ["cpu", "gaming"]); } catch (Exception) { threw = true; }
+    Check("test series: unknown scenario rejected", threw);
+
+    var sensors = FanControl.MCP.Wizard.TestSeries.SuggestSensors(JsonNode.Parse("""
+        [{"id":"/amdcpu/0/temperature/2","name":"Core (Tctl/Tdie)"},{"id":"/nvme/0/temperature/0","name":"Composite Temperature","origin":"Samsung SSD 990 PRO"},
+         {"id":"/memory/dimm/1/temperature/0","name":"DIMM #1"},{"id":"/lpc/c/temperature/3","name":"Temperature #4"}]
+        """)!.AsArray(), ["/MEMORY/dimm/1/temperature/0", "/amdcpu/0/temperature/2"]);
+    Check("test series: suggested sensors = curve sources + drives/DIMMs, no duplicates",
+        sensors.SequenceEqual(["/MEMORY/dimm/1/temperature/0", "/amdcpu/0/temperature/2", "/nvme/0/temperature/0"]), string.Join(", ", sensors));
+
+    JsonObject Phase(string label, double cpu, double gpu, double ssd, double front, double spread = 1) => new()
+    {
+        ["phase"] = label,
+        ["metrics"] = new JsonObject
+        {
+            ["cpu_temp_c"] = new JsonObject { ["avg"] = cpu, ["min"] = cpu - spread / 2, ["max"] = cpu + spread / 2 },
+            ["gpu_temp_c"] = new JsonObject { ["avg"] = gpu, ["min"] = gpu - 0.5, ["max"] = gpu + 0.5 },
+            ["temp Composite Temperature"] = new JsonObject { ["avg"] = ssd, ["min"] = ssd, ["max"] = ssd },
+            ["rpm Front"] = new JsonObject { ["avg"] = front, ["min"] = front, ["max"] = front },
+        },
+    };
+    var summary = new JsonObject
+    {
+        ["phases"] = new JsonArray(
+            Phase("A baseline", 40, 35, 40, 500),
+            Phase("TS idle", 40, 35, 40, 600),
+            Phase("TS cpu", 80, 38, 42, 900),
+            Phase("TS cool cpu", 43, 36, 41, 650),
+            Phase("TS gpu", 50, 70, 45, 1000, spread: 6),
+            Phase("TS cool gpu", 48, 40, 42, 700),
+            Phase("TS both", 85, 75, 48, 1300),
+            Phase("TS fx Front", 83, 71, 46, 1800),
+            Phase("TS both again 1", 86, 76, 48, 1300),
+            Phase("TS fx Top", 84, 75, 47, 1300),
+            Phase("TS ssd", 42, 36, 68, 650)),
+    };
+    var cmp = FanControl.MCP.Wizard.TestSeries.Compare(summary);
+    var heated = cmp["sensorHeatedMostBy"]!.AsArray().ToDictionary(x => x!["metric"]!.ToString(), x => x!["heatedMostBy"]!.ToString());
+    Check("test series: attribution (CPU→both, GPU→both, SSD→ssd)", heated["cpu_temp_c"] == "both" && heated["gpu_temp_c"] == "both" && heated["temp Composite Temperature"] == "ssd",
+        string.Join(", ", heated.Select(h => $"{h.Key}={h.Value}")));
+    var cpuScenario = cmp["scenarios"]!.AsArray().First(s => s!["scenario"]!.ToString() == "cpu")!;
+    Check("test series: delta vs idle, hottest first", cpuScenario["hottest"]![0]!["metric"]!.ToString() == "cpu_temp_c" && cpuScenario["hottest"]![0]!["delta"]!.GetValue<double>() == 40
+        && cmp["fanRaisedMostBy"]!.AsArray().Any(f => f!["metric"]!.ToString() == "rpm Front" && f["raisedMostBy"]!.ToString() == "both"));
+    Check("test series: unsettled phase flagged", cmp["scenarios"]!.AsArray().First(s => s!["scenario"]!.ToString() == "gpu")!["steady"]!.GetValue<bool>() == false);
+    var effect = cmp["fanEffects"]![0]!;
+    Check("test series: fan effect against the interrupted load", effect["output"]!.ToString() == "Front" && effect["comparedWith"]!.ToString() == "TS both"
+        && effect["bestDrop"]!["metric"]!.ToString() == "gpu_temp_c" && effect["bestDrop"]!["delta"]!.GetValue<double>() == -4, effect.ToJsonString());
+    var effect2 = cmp["fanEffects"]![1]!;
+    Check("test series: second fan effect against its own recovery phase", effect2["comparedWith"]!.ToString() == "TS both again 1"
+        && effect2["bestDrop"]!["metric"]!.ToString() == "cpu_temp_c" && effect2["bestDrop"]!["delta"]!.GetValue<double>() == -2, effect2.ToJsonString());
+    Check("test series: recovery phase is not a scenario", cmp["scenarios"]!.AsArray().Count(x => x!["scenario"]!.ToString() == "both") == 1);
+    var cools = cmp["cooldowns"]!.AsArray();
+    Check("test series: cool-down recovery (cpu ok, gpu cool-down too warm)", cools[0]!["recovered"]!.GetValue<bool>() && !cools[1]!["recovered"]!.GetValue<bool>(), cools.ToJsonString());
+    Check("test series: no idle phase -> error", FanControl.MCP.Wizard.TestSeries.Compare(new JsonObject { ["phases"] = new JsonArray(Phase("TS cpu", 1, 1, 1, 1)) })["error"] is not null);
+}
+
+// HWiNFO shared memory: parsed from a synthetic buffer in HWiNFO's documented layout (v1 and v2 element sizes).
+void HwInfoTests()
+{
+    byte[] Buffer(uint signature, int sensorSize, int readingSize, bool utf8)
+    {
+        var sensors = new (uint Id, uint Inst, string Orig, string User)[] { (0xf0000300, 0, "CPU [#0]: AMD Ryzen 7 9800X3D", ""), (0xf0001000, 1, "S.M.A.R.T.: Samsung 990 PRO", "NVMe system") };
+        var readings = new (uint Type, uint Sensor, uint Id, string Label, string Unit, double Value)[]
+        {
+            (5, 0, 0x7000000, "CPU Package Power", "W", 88.25),
+            (6, 0, 0x6000010, "Core 0 T0 Effective Clock", "MHz", 4975.5),
+            (2, 0, 0x2000000, "Core VID", "V", 1.237),
+            (1, 1, 0x1000000, "Drive Temperature", "°C", 47),
+            (1, 0, 0x1000001, "Drive Temperature", "°C", 61),
+        };
+        int header = 48, sOff = header, rOff = sOff + sensors.Length * sensorSize;
+        var b = new byte[rOff + readings.Length * readingSize];
+        void U32(int o, uint v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o), v);
+        void F64(int o, double v) => System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(b.AsSpan(o), v);
+        void Str(int o, string v, Encoding e) => e.GetBytes(v).CopyTo(b, o);
+        U32(0, signature); U32(4, utf8 ? 2u : 1u); U32(8, 1);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(12), 1766150000);
+        U32(20, (uint)sOff); U32(24, (uint)sensorSize); U32(28, (uint)sensors.Length);
+        U32(32, (uint)rOff); U32(36, (uint)readingSize); U32(40, (uint)readings.Length); U32(44, 2000);
+        for (var i = 0; i < sensors.Length; i++)
+        {
+            var o = sOff + i * sensorSize;
+            U32(o, sensors[i].Id); U32(o + 4, sensors[i].Inst);
+            Str(o + 8, sensors[i].Orig, Encoding.Latin1);
+            Str(o + 136, sensors[i].User, Encoding.Latin1);
+            if (utf8) Str(o + 264, sensors[i].User, Encoding.UTF8);
+        }
+        for (var i = 0; i < readings.Length; i++)
+        {
+            var o = rOff + i * readingSize;
+            var r = readings[i];
+            U32(o, r.Type); U32(o + 4, r.Sensor); U32(o + 8, r.Id);
+            Str(o + 12, r.Label, Encoding.Latin1); Str(o + 140, r.Label, Encoding.Latin1); Str(o + 268, r.Unit, Encoding.Latin1);
+            F64(o + 284, r.Value); F64(o + 292, r.Value - 1); F64(o + 300, r.Value + 1); F64(o + 308, r.Value);
+            if (utf8) { Str(o + 316, r.Label, Encoding.UTF8); Str(o + 444, r.Unit, Encoding.UTF8); }
+        }
+        return b;
+    }
+
+    foreach (var (name, sSize, rSize, utf8) in new[] { ("v1", 264, 316, false), ("v2", 392, 460, true), ("future", 420, 500, true) })
+    {
+        var snap = FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, sSize, rSize, utf8));
+        var r = snap.Readings;
+        Check($"hwinfo {name}: all readings parsed", r.Count == 5, string.Join(" | ", r.Select(x => $"{x.Sensor}/{x.Label}={x.Value}{x.Unit}")));
+        Check($"hwinfo {name}: power value, type, unit", r.Count == 5 && r[0].Type == "power" && r[0].Unit == "W" && r[0].Value == 88.25 && r[0].Max == 89.25);
+        Check($"hwinfo {name}: degree sign decoded", r.Count == 5 && r[3].Unit == "°C" && r[3].Value == 47);
+        Check($"hwinfo {name}: user sensor name preferred", r.Count == 5 && r[3].Sensor == "NVMe system" && r[0].Sensor == "CPU [#0]: AMD Ryzen 7 9800X3D");
+        Check($"hwinfo {name}: stable id", r.Count == 5 && r[0].Id == "hwinfo/f0000300/0/7000000", r.FirstOrDefault()?.Id ?? "");
+    }
+
+    var parsed = FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 392, 460, true));
+    var picked = FanControl.MCP.Wizard.HwInfoSharedMemory.Resolve(parsed, ["hwinfo/F0000300/0/7000000", "cpu [#0]: amd ryzen 7 9800x3d: core vid", "Core 0 T0 Effective Clock", "CPU Package Power"]);
+    Check("hwinfo: resolve by id, 'Sensor: Label' and unique label, no duplicates",
+        picked.Select(p => p.Label).SequenceEqual(["CPU Package Power", "Core VID", "Core 0 T0 Effective Clock"]), string.Join(", ", picked.Select(p => p.Label)));
+    Check("hwinfo: metric name with unit", FanControl.MCP.Wizard.HwInfoSharedMemory.MetricName(picked[0]) == "CPU Package Power [W]");
+    bool Throws(Action a, string contains)
+    {
+        try { a(); return false; }
+        catch (Exception e) { return e.GetType().Name == "ToolException" && e.Message.Contains(contains, StringComparison.OrdinalIgnoreCase); }
+    }
+    Check("hwinfo: ambiguous label rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Resolve(parsed, ["Drive Temperature"]), "ambiguous"));
+    Check("hwinfo: unknown reading rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Resolve(parsed, ["Nope"]), "list_hwinfo_sensors"));
+    Check("hwinfo: DEAD signature -> clear error", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.DeadSignature, 392, 460, true)), "Shared Memory Support"));
+    Check("hwinfo: unknown signature rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(0x12345678, 392, 460, true)), "signature"));
+    Check("hwinfo: truncated buffer rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 392, 460, true)[..600]), "truncated"));
+    Check("hwinfo: too-small elements rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 200, 460, true)), "not understood"));
+
+    // Hostile headers: huge counts/sizes must not overflow into a crash, only into a clear tool error.
+    byte[] Patched(Action<byte[]> patch)
+    {
+        var b = Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 392, 460, true);
+        patch(b);
+        return b;
+    }
+    void Put(byte[] b, int o, uint v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o), v);
+    Check("hwinfo: huge sensor count rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b => Put(b, 28, 0xFFFFFFFF))), "truncated"));
+    Check("hwinfo: huge size and count rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b => { Put(b, 36, 0xFFFFFFFF); Put(b, 40, 0xFFFFFFFF); })), "truncated"));
+    Check("hwinfo: huge offset rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b => Put(b, 32, 0xFFFFFF00))), "truncated"));
+
+    // Out-of-range sensor index: parsed with a placeholder sensor, not a crash.
+    var orphan = FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b => { Put(b, 48 + 2 * 392 + 4, 99); Put(b, 48 + 2 * 392 + 460 + 4, 99); }));
+    Check("hwinfo: out-of-range sensor index tolerated", orphan.Readings.Count == 5 && orphan.Readings[0].Sensor == "sensor 99");
+
+    // NaN/Infinity: list_hwinfo_sensors must still produce valid JSON.
+    var nan = FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b =>
+    {
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(b.AsSpan(48 + 2 * 392 + 284), double.NaN);
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(b.AsSpan(48 + 2 * 392 + 300), double.PositiveInfinity);
+    }));
+    var nanJson = nan.Readings[0].ToJson();
+    string? nanText = null;
+    try { nanText = new JsonObject { ["readings"] = new JsonArray(nanJson) }.ToJsonString(); } catch { }
+    Check("hwinfo: NaN/Infinity become null", nanJson["value"] is null && nanJson["max"] is null && nanJson["min"] is not null && nanText is not null, nanText ?? "serialization failed");
+
+    // Recording never throws: duplicate ids (first wins) and unexpected reader exceptions come back as an error text.
+    var dupSnap = new FanControl.MCP.Wizard.HwInfoSharedMemory.Snapshot(2, 1, null,
+    [
+        new("hwinfo/0/0/1", "power", "sensor 7", "A", "W", 10, 0, 0, 0),
+        new("HWINFO/0/0/1", "power", "sensor 8", "B", "W", 20, 0, 0, 0),
+        new("hwinfo/0/0/2", "power", "sensor 8", "C", "W", double.NaN, 0, 0, 0),
+    ]);
+    var vals = new Dictionary<string, double>();
+    var err = FanControl.MCP.Wizard.MeasurementRecorder.CollectHwInfo(() => dupSnap, [("hwinfo/0/0/1", "A [W]"), ("hwinfo/0/0/2", "C [W]")], vals);
+    Check("hwinfo: duplicate ids recorded without error", err is null && vals.Count == 1 && vals["hwinfo A [W]"] == 10, err ?? string.Join(",", vals));
+    vals.Clear();
+    err = FanControl.MCP.Wizard.MeasurementRecorder.CollectHwInfo(() => throw new InvalidOperationException("torn copy"), [("hwinfo/0/0/1", "A [W]")], vals);
+    Check("hwinfo: unexpected reader exception caught", err is not null && err.Contains("torn copy") && vals.Count == 0, err ?? "");
+
+    // Live mapping: on a machine without HWiNFO (or shared memory off) the reader must fail soft with a ToolException, never crash.
+    try
+    {
+        var live = FanControl.MCP.Wizard.HwInfoSharedMemory.Read();
+        Check("hwinfo: live shared memory readable", live.Readings.Count > 0, $"{live.Readings.Count} readings (HWiNFO is running)");
+    }
+    catch (Exception e)
+    {
+        Check("hwinfo: no HWiNFO -> clear tool error", e.GetType().Name == "ToolException" && e.Message.Contains("HWiNFO"), e.Message);
+    }
+}
+
+// Every measurement is written to a CSV file and can be summarised from it after a restart; short loaded phases get a heat-soak hint.
+void MeasurementFileTests()
+{
+    var dir = Path.Combine(Path.GetTempPath(), "fancontrol-mcp-smoketest-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var t0 = new DateTime(2026, 12, 19, 20, 0, 0);
+        var file = FanControl.MCP.Wizard.MeasurementFile.Create(dir, ["cpu_temp_c", "cpu_load_pct", "rpm Front, \"top\""], t0);
+        void Add(int from, int to, string phase, double load)
+        {
+            for (var s = from; s < to; s += 5)
+            {
+                var v = new Dictionary<string, double> { ["cpu_temp_c"] = 60 + s / 100.0, ["cpu_load_pct"] = load, ["rpm Front, \"top\""] = 900 };
+                if (s == from + 5) v.Remove("cpu_temp_c"); // a missing value stays an empty cell
+                file.Append(t0.AddSeconds(s), phase, v, s == from ? "thermal" : null);
+            }
+        }
+        Add(0, 300, "A baseline", 90);        // 5 min under load: too short
+        Add(300, 1000, "B, quieter", 90);     // ~11.6 min: heat-soaked
+        Add(1000, 1100, "C idle", 3);         // short but idle: no hint
+        file.Dispose();
+        Check("measurement file: path in folder", file.Path.StartsWith(dir) && Path.GetFileName(file.Path) == "measurement-20261219-200000.csv", file.Path);
+        var lines = File.ReadAllLines(file.Path);
+        Check("measurement file: header with quoted metric", lines[0] == "time,phase,gpu_limit_reason,cpu_temp_c,cpu_load_pct,\"rpm Front, \"\"top\"\"\"", lines[0]);
+        Check("measurement file: one row per sample", lines.Length == 1 + 220, lines.Length.ToString());
+
+        var rows = FanControl.MCP.Wizard.MeasurementFile.Read(file.Path);
+        Check("measurement file: read back", rows.Count == 220 && rows[60].Phase == "B, quieter" && rows[0].GpuThrottle == "thermal" && rows[1].GpuThrottle is null
+                                            && rows[0].Values["rpm Front, \"top\""] == 900 && !rows[1].Values.ContainsKey("cpu_temp_c") && rows[2].Values["cpu_temp_c"] == 60.1);
+
+        var recorder = new FanControl.MCP.Wizard.MeasurementRecorder(() => null, _ => { }, dir);
+        var sum = recorder.Summary(0, "latest");
+        var phases = sum["phases"]!.AsArray();
+        Check("measurement file: summary from file", sum["file"]?.ToString() == file.Path && phases.Count == 3
+                                                    && phases[1]!["metrics"]!["cpu_load_pct"]!["avg"]!.GetValue<double>() == 90, sum.ToJsonString());
+        Check("measurement file: heat-soak hint only for short loaded phase",
+            phases[0]!["hint"]?.ToString().Contains("heat-soak") == true && phases[1]!["hint"] is null && phases[2]!["hint"] is null && sum["hints"]!.AsArray().Count == 1,
+            sum["hints"]?.ToJsonString() ?? "");
+        Check("measurement file: by name", recorder.Summary(0, "measurement-20261219-200000.csv")["phases"]!.AsArray().Count == 3);
+        bool Missing(string f) { try { recorder.Summary(0, f); return false; } catch (FanControl.MCP.Mcp.ToolException e) { return e.Message.Contains("not found"); } }
+        Check("measurement file: unknown and outside files refused", Missing("nope.csv") && Missing(@"..\..\Windows\win.ini"));
+        var empty = recorder.Summary(45);
+        Check("measurement file: empty recorder lists saved files", empty["savedFiles"]?.AsArray().Count == 1 && empty["phases"]!.AsArray().Count == 0, empty.ToJsonString());
+
+        var samples = rows.Take(30).Select(r => new FanControl.MCP.Wizard.MeasurementRecorder.Sample(r.Time, r.Phase, r.Values, r.GpuThrottle)).ToList();
+        var live = FanControl.MCP.Wizard.MeasurementRecorder.Summarize(samples, 0, "A baseline");
+        Check("measurement file: running phase hint says 'so far'", live["hints"]![0]!.ToString().Contains("so far"));
+
+        // Text cells: no formula execution in spreadsheets, no line breaks inside a row; both round-trip.
+        var injDir = Path.Combine(dir, "inj");
+        var inj = FanControl.MCP.Wizard.MeasurementFile.Create(injDir, ["cpu_temp_c"], t0);
+        inj.Append(t0, "=HYPERLINK(\"http://x\")", new Dictionary<string, double> { ["cpu_temp_c"] = -5 }, "@x");
+        inj.Append(t0.AddSeconds(5), "B\r\nnext", new Dictionary<string, double> { ["cpu_temp_c"] = 50 }, null);
+        inj.Dispose();
+        var injLines = File.ReadAllLines(inj.Path);
+        var injRows = FanControl.MCP.Wizard.MeasurementFile.Read(inj.Path);
+        Check("measurement file: formula cells escaped, numbers untouched", injLines.Length == 3 && injLines[1].Contains(",\"'=HYPERLINK(") && injLines[1].Contains(",'@x,-5"), string.Join(" | ", injLines));
+        Check("measurement file: text cells round-trip", injRows.Count == 2 && injRows[0].Phase == "=HYPERLINK(\"http://x\")" && injRows[0].GpuThrottle == "@x" && injRows[1].Phase == "B  next");
+
+        // Folder choice: the preferred folder when writable, never a junction.
+        var preferred = Path.Combine(dir, "plugin", FanControl.MCP.Wizard.MeasurementFile.FolderName);
+        Check("measurement file: preferred folder used", FanControl.MCP.Wizard.MeasurementFile.ResolveDirectory(preferred) == preferred);
+        var target = Path.Combine(dir, "target");
+        var junction = Path.Combine(dir, "junction");
+        Directory.CreateDirectory(target);
+        var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{target}\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+        mk!.WaitForExit();
+        if (Directory.Exists(junction))
+        {
+            var fallback = Path.Combine(dir, "fallback");
+            var resolved = FanControl.MCP.Wizard.MeasurementFile.ResolveDirectory(junction, fallback);
+            bool refused;
+            try { FanControl.MCP.Wizard.MeasurementFile.Create(junction, ["x"], t0).Dispose(); refused = false; } catch (IOException) { refused = true; }
+            Check("measurement file: junction refused, fallback used", resolved == fallback && refused && Directory.GetFiles(target).Length == 0, resolved ?? "null");
+            Directory.Delete(junction);
+        }
+        else Check("measurement file: junction refused (mklink unavailable, skipped)", true);
+
+        var pruneDir = Path.Combine(dir, "prune");
+        Directory.CreateDirectory(pruneDir);
+        for (var i = 0; i < 23; i++) File.WriteAllText(Path.Combine(pruneDir, $"measurement-20261201-{i:000000}.csv"), "time,phase");
+        File.WriteAllText(Path.Combine(pruneDir, "other.csv"), "");
+        FanControl.MCP.Wizard.MeasurementFile.Prune(pruneDir, FanControl.MCP.Wizard.MeasurementFile.Keep);
+        var left = FanControl.MCP.Wizard.MeasurementFile.List(pruneDir);
+        Check("measurement file: newest 20 kept, others untouched", left.Count == 20 && left[0].Name == "measurement-20261201-000022.csv"
+                                                                   && !File.Exists(Path.Combine(pruneDir, "measurement-20261201-000002.csv")) && File.Exists(Path.Combine(pruneDir, "other.csv")));
+    }
+    finally
+    {
+        try { Directory.Delete(dir, true); } catch { }
+    }
 }
 
 // set_hidden finds items by id first, else by a unique name; a control and its fan sensor often share a name.
@@ -674,6 +1025,71 @@ void SaveConfigTests()
         var after = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path))?.AsObject() : null;
         Check("save_config (no file): writes the engine's section", after?["FanControl"] is JsonObject && after["__VERSION__"]?.ToString() == "287",
             after?.ToJsonString() ?? $"{state.CurrentConfigFileName} missing");
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
+
+    // save_config(name): a new file with the engine's in-memory section and the active file's other sections; the new
+    // file becomes the active config, the old file stays as it was. Never SavePartialConfig(key, fileName), which
+    // would store the file name as the section's value.
+    dir = Directory.CreateTempSubdirectory("fcmcp-saveas-").FullName;
+    try
+    {
+        var path = Path.Combine(dir, "userConfig_final.json");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "service-mode-config.json"), path);
+        var before = File.ReadAllText(path);
+        var beforeJson = JsonNode.Parse(before)!.AsObject();
+
+        var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
+        Check("save_config(name): config folder", state.ChangeConfigFolder(dir));
+        var engine = Newtonsoft.Json.Linq.JObject.Parse(before)["FanControl"]!;
+        using var registration = state.RegisterToConfig("FanControl", () => engine);
+        Check("save_config(name): config loads", state.Load("userConfig_final.json"));
+        engine["TemperatureSensors"]![0]!["NickName"] = "Renamed for v2";
+
+        string Name(string n) => FanControl.MCP.Engine.EngineBridge.ConfigFileName(n);
+        Check("save_config(name): appends .json", Name("v2") == "v2.json" && Name("Silent.JSON") == "Silent.JSON");
+        foreach (var bad in new[] { "", "  ", "..", "sub/v2", @"sub\v2", @"..\v2", "C:v2", "a|b" })
+        {
+            var refused = false;
+            try { Name(bad); } catch (FanControl.MCP.Mcp.ToolException) { refused = true; }
+            Check($"save_config(name): refuses '{bad}'", refused);
+        }
+
+        var saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "v2", overwrite: false);
+        var v2Path = Path.Combine(dir, "v2.json");
+        var v2 = File.Exists(v2Path) ? JsonNode.Parse(File.ReadAllText(v2Path))!.AsObject() : null;
+        Check("save_config(name): writes v2.json", saved == "v2.json" && v2 is not null, saved);
+        Check("save_config(name): new file is active", state.CurrentConfigFileName == "v2.json", state.CurrentConfigFileName);
+        Check("save_config(name): engine section is an object with the in-memory state",
+            v2?["FanControl"] is JsonObject && v2["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Renamed for v2",
+            v2?["FanControl"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): copies Sensors", JsonNode.DeepEquals(v2?["Sensors"], beforeJson["Sensors"]), v2?["Sensors"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): copies MainWindow", JsonNode.DeepEquals(v2?["MainWindow"], beforeJson["MainWindow"]), v2?["MainWindow"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): keeps __VERSION__", v2?["__VERSION__"]?.ToString() == "287");
+        Check("save_config(name): old file unchanged", File.ReadAllText(path) == before);
+        Check("save_config(name): only the new file added", Directory.GetFiles(dir).Length == 2,
+            string.Join(", ", Directory.GetFiles(dir).Select(Path.GetFileName)));
+
+        // Back on the old file: an existing name is refused without overwrite and replaced with it.
+        Check("save_config(name): reload old file", state.Load("userConfig_final.json"));
+        engine["TemperatureSensors"]![0]!["NickName"] = "Overwritten";
+        var refusedExisting = false;
+        try { FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "V2.json", overwrite: false); }
+        catch (FanControl.MCP.Mcp.ToolException e) { refusedExisting = e.Message.Contains("overwrite"); }
+        Check("save_config(name): refuses existing file", refusedExisting && state.CurrentConfigFileName == "userConfig_final.json"
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Renamed for v2");
+        saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "V2.json", overwrite: true);
+        Check("save_config(name): overwrite replaces it", saved == "v2.json" && state.CurrentConfigFileName == "v2.json"
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Overwritten", saved);
+
+        // The active file's own name is a plain save.
+        engine["TemperatureSensors"]![0]!["NickName"] = "Same file";
+        saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "v2", overwrite: false);
+        Check("save_config(name): active name is a plain save", saved == "v2.json" && Directory.GetFiles(dir).Length == 2
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Same file", saved);
     }
     finally
     {
@@ -869,6 +1285,97 @@ void ListeningSafetyTests()
     Check("listening safety: done saves thresholds and restores", done["status"]?.ToString() == "done" && saved?["barelyAudible"]?.GetValue<double>() == 30
         && saved?["acceptable"]?.GetValue<double>() == 45 && saved?["loud"]?.GetValue<double>() == 60 && eng.State["c/front"].Manual == false, saved?.ToJsonString() ?? "");
 }
+
+void SensorClassifierTests()
+{
+    // Synthetic 3-phase run (idle / CPU load / GPU load), 40 samples each, like the board in issue #4.
+    var rnd = new Random(42);
+    var series = new List<FanControl.MCP.Wizard.SensorClassifier.Point>();
+    double Approach(double from, double to, int i) => to - (to - from) * Math.Exp(-i / 8.0);
+    void Phase(string label, double cpuLoad, double gpuLoad, Func<int, Dictionary<string, double>> temps)
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            var v = temps(i);
+            v["cpu_load_pct"] = cpuLoad;
+            v["gpu_load_pct"] = gpuLoad;
+            series.Add(new(label, v));
+        }
+    }
+    Dictionary<string, double> Common(int i, double cpu, double gpu, double both, double vrm, double gpuArea) => new()
+    {
+        ["cpu_temp_c"] = cpu + rnd.NextDouble() - 0.5,
+        ["gpu_temp_c"] = gpu,
+        ["temp Temperature #1"] = 40.0,
+        ["temp Temperature #2"] = 20.0,
+        ["temp Temperature #3"] = 33.3,
+        ["temp Temperature #4"] = 35 + rnd.Next(-4, 5),
+        ["temp System"] = both,
+        ["temp VRM MOS"] = vrm,
+        ["temp PCIEX16"] = gpuArea,
+        ["temp Ambient"] = 24 + (i % 4 == 0 ? 0.2 : 0),
+        ["temp Aux"] = i % 2 == 0 ? -55 : 127.5,
+    };
+    Phase("A", 3, 2, i => Common(i, 42, 35, 30, 40, 32));
+    Phase("B", 100, 3, i => Common(i, Approach(42, 82, i), 36, Approach(30, 35, i), Approach(40, 60, i), 32.5));
+    Phase("C", 8, 99, i => Common(i, 48, Approach(36, 74, i), Approach(35, 37, i), 41, Approach(32.5, 46, i)));
+
+    var r = FanControl.MCP.Wizard.SensorClassifier.Classify(series);
+    var byName = r["sensors"]!.AsArray().OfType<JsonObject>().ToDictionary(o => o["sensor"]!.ToString());
+    string Cls(string n) => byName[n]["class"]!.ToString();
+    Check("classify: phases detected from load", r["phases"]?["idle"]?.ToString() == "A" && r["phases"]?["cpuLoad"]?.ToString() == "B" && r["phases"]?["gpuLoad"]?.ToString() == "C", r["phases"]?.ToJsonString() ?? "");
+    Check("classify: 40.0 / 20.0 constants are pseudo sensors", Cls("Temperature #1") == "pseudo_sensor" && Cls("Temperature #2") == "pseudo_sensor"
+        && byName["Temperature #1"]["usableAsCurveSource"]!.GetValue<bool>() == false);
+    Check("classify: odd constant is stuck", Cls("Temperature #3") == "stuck", Cls("Temperature #3"));
+    Check("classify: jumping sensor is noisy", Cls("Temperature #4") == "noisy" && byName["Temperature #4"]["flags"]!.AsArray().Any(f => f!.ToString() == "noisy"), Cls("Temperature #4"));
+    Check("classify: system sensor follows both", Cls("System") == "follows_both", byName["System"].ToJsonString());
+    Check("classify: VRM follows CPU", Cls("VRM MOS") == "follows_cpu" && byName["VRM MOS"]["role"]!.ToString().Contains("VRM"), byName["VRM MOS"].ToJsonString());
+    Check("classify: PCIe area follows GPU", Cls("PCIEX16") == "follows_gpu", byName["PCIEX16"].ToJsonString());
+    Check("classify: ambient unresponsive", Cls("Ambient") == "unresponsive", byName["Ambient"].ToJsonString());
+    Check("classify: impossible values flagged", Cls("Aux") == "invalid" && byName["Aux"]["flags"]!.AsArray().Any(f => f!.ToString() == "impossible_value"), byName["Aux"].ToJsonString());
+    Check("classify: references", Cls("cpu_temp_c") == "follows_cpu" && Cls("gpu_temp_c") == "follows_gpu" && r["reference"]?["cpuTempRise"]?.GetValue<double>() > 30);
+
+    // Phases found by name; a missing GPU phase leaves GPU response unknown instead of failing.
+    var named = series.Where(p => p.Phase != "C").Select(p => new FanControl.MCP.Wizard.SensorClassifier.Point(p.Phase == "A" ? "Leerlauf" : "Prime95 CPU", p.Values.Where(kv => !kv.Key.EndsWith("_pct")).ToDictionary())).ToList();
+    var r2 = FanControl.MCP.Wizard.SensorClassifier.Classify(named);
+    Check("classify: phases by name, no GPU phase noted", r2["phases"]?["idle"]?.ToString() == "Leerlauf" && r2["phases"]?["cpuLoad"]?.ToString() == "Prime95 CPU"
+        && r2["phases"]?["gpuLoad"] is null && r2["note"]!.ToString().Contains("No GPU load phase"), r2["phases"]?.ToJsonString() ?? "");
+    var unknownPhase = false;
+    try { FanControl.MCP.Wizard.SensorClassifier.Classify(series, cpu: "nope"); } catch (FanControl.MCP.Mcp.ToolException) { unknownPhase = true; }
+    Check("classify: unknown phase label -> tool error", unknownPhase);
+
+    // Review of #13: references are never pseudo sensors, constants need a load that moved a reference, confidence follows the evidence.
+    JsonObject Sensor(JsonObject res, string n) => res["sensors"]!.AsArray().OfType<JsonObject>().First(o => o["sensor"]!.ToString() == n);
+    double Conf(JsonObject res, string n) => Sensor(res, n)["confidence"]!.GetValue<double>();
+    var full = Conf(r, "VRM MOS");
+
+    // GPU idles at a flat 35 °C during idle and CPU load (no GPU phase): still the GPU reference, usable, low confidence.
+    var noGpu = series.Where(p => p.Phase != "C").Select(p => new FanControl.MCP.Wizard.SensorClassifier.Point(p.Phase,
+        new Dictionary<string, double>(p.Values) { ["gpu_temp_c"] = 35, ["temp Real35"] = 35 })).ToList();
+    var r3 = FanControl.MCP.Wizard.SensorClassifier.Classify(noGpu);
+    Check("classify: flat GPU reference not a pseudo sensor", Cls3("gpu_temp_c") == "follows_gpu" && Sensor(r3, "gpu_temp_c")["usableAsCurveSource"]!.GetValue<bool>() && Conf(r3, "gpu_temp_c") <= 0.5,
+        Sensor(r3, "gpu_temp_c").ToJsonString());
+    Check("classify: missing GPU phase lowers confidence, no margin bonus", Cls3("VRM MOS") == "follows_cpu" && Conf(r3, "VRM MOS") <= 0.5 && Conf(r3, "VRM MOS") < full,
+        $"{Conf(r3, "VRM MOS")} vs {full}");
+    Check("classify: CPU reference confident when it rose", Conf(r3, "cpu_temp_c") >= 0.9, Sensor(r3, "cpu_temp_c").ToJsonString());
+    string Cls3(string n) => Sensor(r3, n)["class"]!.ToString();
+
+    // Only an idle phase: nothing moved, so a flat 35 °C sensor is not called stuck/pseudo, and the CPU reference is unconfirmed.
+    var idleOnly = Enumerable.Range(0, 20).Select(i => new FanControl.MCP.Wizard.SensorClassifier.Point("idle",
+        new Dictionary<string, double> { ["cpu_temp_c"] = 40 + (i % 3) * 0.5, ["temp Real35"] = 35 })).ToList();
+    var r4 = FanControl.MCP.Wizard.SensorClassifier.Classify(idleOnly);
+    var real = Sensor(r4, "Real35");
+    Check("classify: single phase, constant 35 °C stays usable", real["class"]!.ToString() == "unknown" && real["usableAsCurveSource"]!.GetValue<bool>()
+        && real["flags"]!.AsArray().Any(f => f!.ToString() == "constant") && real["confidence"]!.GetValue<double>() <= 0.3, real.ToJsonString());
+    Check("classify: single phase, CPU reference unconfirmed", Conf(r4, "cpu_temp_c") <= 0.5, Sensor(r4, "cpu_temp_c").ToJsonString());
+
+    // One sample per phase: same shape, much lower confidence.
+    var one = new[] { ("A", 0), ("B", 39), ("C", 39) }.Select(x => series.Where(p => p.Phase == x.Item1).ElementAt(x.Item2)).ToList();
+    var r5 = FanControl.MCP.Wizard.SensorClassifier.Classify(one);
+    Check("classify: one sample per phase -> low confidence", Sensor(r5, "VRM MOS")["samplesPerPhase"]!.GetValue<int>() == 1 && Conf(r5, "VRM MOS") <= 0.3
+        && Conf(r5, "cpu_temp_c") <= 0.3, $"{Conf(r5, "VRM MOS")} / {Conf(r5, "cpu_temp_c")}");
+}
+
 
 // Issue #4: the applied plan must carry every planned setting, and the planner must not take fans below their stall value.
 void PlanApplyTests()

@@ -190,22 +190,34 @@ internal static class WizardTools
             }, Idempotent: false);
 
         yield return new McpTool("create_restore_point", "Create restore point",
-            "Snapshots all controls, fan curves and custom sensors in memory so later experiments can be undone with restore_restore_point.",
+            "Snapshots all controls, fan curves and custom sensors so later experiments can be undone with restore_restore_point. " +
+            "Kept across FanControl restarts (newest 20; automatic ones from measurements and baselines are dropped first).",
             Schema.Object(("label", Schema.String("Short description."), false)),
             ReadOnly: false,
             a => Engine().CreateRestorePoint(Arg.OptString(a, "label") ?? "manual"), Idempotent: false);
 
-        yield return new McpTool("list_restore_points", "List restore points", "Restore points of this FanControl session (newest last).",
+        yield return new McpTool("list_restore_points", "List restore points", "Saved restore points, also from before a FanControl restart (newest last). automatic=true: created by a measurement or baseline.",
             Schema.Object(), ReadOnly: true, _ => new JsonObject { ["restorePoints"] = Engine().RestorePoints() });
 
         yield return new McpTool("restore_restore_point", "Restore",
             "Returns controls, fan curves and custom sensors to a restore point and deletes curves/sensors created after it. The saved config file is not changed.",
-            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false)),
+            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false),
+                ("force", Schema.Boolean("Restore a restore point saved by another FanControl version (savedByFanControl in list_restore_points); its newer settings get defaults."), false)),
             ReadOnly: false,
             a =>
             {
                 RequireWrite();
-                return Engine().Restore(Arg.OptString(a, "id"));
+                return Engine().Restore(Arg.OptString(a, "id"), Arg.OptBool(a, "force") ?? false);
+            }, Destructive: true);
+
+        yield return new McpTool("delete_restore_point", "Delete restore point",
+            "Deletes one restore point. Fans, curves and sensors are not changed.",
+            Schema.Object(("id", Schema.String("Restore point id (list_restore_points)."), true)),
+            ReadOnly: false,
+            a =>
+            {
+                RequireWrite();
+                return Engine().DeleteRestorePoint(Arg.String(a, "id"));
             }, Destructive: true);
 
         yield return new McpTool("list_hardware_sensors", "List load/clock/power sensors",
@@ -225,47 +237,159 @@ internal static class WizardTools
                 return new JsonObject { ["sensors"] = e.HardwareSensorsJson(types) };
             });
 
+        yield return new McpTool("list_hwinfo_sensors", "List HWiNFO readings",
+            "Readings HWiNFO shares while it runs with 'Shared Memory Support' enabled (free version: 12 h at a time): power, effective clocks, voltages, " +
+            "SSD/RAM/VRM temperatures, also for GPUs without nvidia-smi. Pass ids (or labels) to start_measurement's hwinfo_readings to record them. " +
+            "Errors clearly when HWiNFO is not running or shared memory is off. Optional; nothing else needs HWiNFO.",
+            Schema.Object(
+                ("filter", Schema.String("Case-insensitive text that sensor, label or unit must contain, e.g. 'power', 'NVMe', 'W'."), false),
+                ("types", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(HwInfoSharedMemory.TypeNames.Skip(1).Select(t => (JsonNode)t).ToArray()) },
+                    ["description"] = "Only these reading types. Default: all.",
+                }, false)),
+            ReadOnly: true,
+            a =>
+            {
+                var snap = HwInfoSharedMemory.Read();
+                var filter = Arg.OptString(a, "filter");
+                var types = (a["types"] as JsonArray)?.Select(t => t?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var list = snap.Readings.Where(r => (types is not { Count: > 0 } || types.Contains(r.Type))
+                    && (string.IsNullOrWhiteSpace(filter) || $"{r.Sensor} {r.Label} {r.Unit}".Contains(filter, StringComparison.OrdinalIgnoreCase))).ToList();
+                return new JsonObject
+                {
+                    ["version"] = $"{snap.Version}.{snap.Revision}",
+                    ["polled"] = snap.PollTime?.ToString("HH:mm:ss"),
+                    ["total"] = snap.Readings.Count,
+                    ["readings"] = new JsonArray(list.Take(400).Select(r => (JsonNode)r.ToJson()).ToArray()),
+                    ["truncated"] = list.Count > 400 ? true : null,
+                };
+            });
+
         yield return new McpTool("start_measurement", "Start measurement",
             "Starts recording temperatures, fan RPM, control %, CPU/GPU load, clocks and power every few seconds while the user runs a real workload (game, render). " +
             "Label phases with mark_phase when you change settings (A/B test), read results with get_measurement_summary. " +
             "With guard=true (default) a restore point is created and automatically restored if CPU or GPU reach their alarm temperature. " +
-            "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'.",
+            "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'. " +
+            "With HWiNFO running (shared memory on), hwinfo_readings adds its readings as 'hwinfo LABEL [UNIT]'. " +
+            "Every sample is also written to a CSV file (one row per sample, one column per metric, a phase column) in FanControl's Plugins\\FanControl.MCP.measurements folder; " +
+            "the result's 'file' is its path, the newest 20 files are kept, and get_measurement_summary(file) reads one back after a restart. " +
+            "Give each phase at least 10 minutes of the same load: the case needs ~10–15 min to heat-soak, shorter phases read too cool. " +
+            "For logging without the plugin (several hours, any time), the plugin repository has tools/fan-logger.ps1.",
             Schema.Object(
                 ("phase", Schema.String("Label of the first phase, e.g. 'A baseline'."), false),
                 ("interval_seconds", Schema.Integer("Sampling interval (default 5).", 2, 60), false),
-                ("max_minutes", Schema.Integer("Stops automatically after this (default 60).", 1, 180), false),
+                ("max_minutes", Schema.Integer("Stops automatically after this (default 60); the CSV file keeps what was recorded.", 1, 180), false),
                 ("guard", Schema.Boolean("Auto-restore when a limit is reached (default true)."), false),
                 ("cpu_max", Schema.Number("Guard CPU limit in °C (default: detected alarm temperature)."), false),
                 ("gpu_max", Schema.Number("Guard GPU limit in °C (default: detected alarm temperature)."), false),
                 ("temperature_sensors", new JsonObject
                 {
                     ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
-                    ["description"] = "Temperature sensor ids to record besides CPU and GPU (see list_temperatures with include_hidden). Default: every sensor a fan curve reads.",
+                    ["description"] = "Temperature sensor ids to record besides CPU and GPU (see list_temperatures with include_hidden), or [\"*\"] for all of them (for classify_sensors). Default: every sensor a fan curve reads.",
+                }, false),
+                ("hwinfo_readings", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
+                    ["description"] = "Optional HWiNFO readings to record: ids from list_hwinfo_sensors, 'Sensor: Label' or a unique label. Needs HWiNFO with shared memory enabled.",
                 }, false)),
             ReadOnly: false,
             a => ctx.Recorder.Start(Arg.OptString(a, "phase") ?? "A baseline", Arg.OptIntOrNull(a, "interval_seconds") ?? 5, Arg.OptIntOrNull(a, "max_minutes") ?? 60,
-                Arg.OptFloat(a, "cpu_max"), Arg.OptFloat(a, "gpu_max"), Arg.OptBool(a, "guard") ?? true, SensorList(a)), Idempotent: false);
+                Arg.OptFloat(a, "cpu_max"), Arg.OptFloat(a, "gpu_max"), Arg.OptBool(a, "guard") ?? true, SensorList(a, "temperature_sensors"), SensorList(a, "hwinfo_readings")), Idempotent: false);
 
         yield return new McpTool("mark_phase", "Mark measurement phase",
             "Starts a new labelled phase in the running measurement (call right after changing fan settings).",
             Schema.Object(("phase", Schema.String("Label, e.g. 'B GPU curve +3 °C'."), true)),
             ReadOnly: false, a => ctx.Recorder.MarkPhase(Arg.String(a, "phase")), Idempotent: false);
 
-        yield return new McpTool("stop_measurement", "Stop measurement", "Stops recording (results stay available).",
+        yield return new McpTool("stop_measurement", "Stop measurement", "Stops recording (results stay available, in memory and in the CSV file).",
             Schema.Object(), ReadOnly: false, _ => ctx.Recorder.Stop());
 
         yield return new McpTool("get_measurement_summary", "Measurement results",
-            "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running.",
-            Schema.Object(("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false)),
-            ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45));
+            "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running. " +
+            "'hints' flags phases shorter than 10 minutes under load (not heat-soaked yet). " +
+            "With 'file' it summarises a saved measurement CSV instead, e.g. after max_minutes ran out or FanControl restarted; without samples in memory the newest saved files are listed.",
+            Schema.Object(
+                ("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false),
+                ("file", Schema.String("A saved measurement: 'latest' or a file name like 'measurement-20261219-201500.csv' from the measurements folder."), false)),
+            ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45, Arg.OptString(a, "file")));
+
+        yield return new McpTool("classify_sensors", "Classify temperature sensors",
+            "Tells what unnamed or unclear temperature sensors are, from a measurement with an idle, a CPU-load and a GPU-load phase. " +
+            "Record it first: start_measurement(phase='idle', temperature_sensors=['*'], interval_seconds=3), after 2-3 min mark_phase('cpu load') while the user runs a CPU-only " +
+            "stress test (Cinebench, Prime95), after 3-5 min mark_phase('gpu load') with a GPU-only load (FurMark, a game benchmark), 3-5 min later stop_measurement. " +
+            "Per sensor: class (follows_cpu, follows_gpu, follows_both = case/ambient-like, unresponsive, noisy, stuck, pseudo_sensor = constant round value such as a limit, invalid), " +
+            "rise under each load, noise, flags (constant, impossible_value, coarse_resolution, noisy), a role suggestion, confidence and whether it is usable as a fan curve source. " +
+            "Phases are found by name (idle/cpu/gpu, also Leerlauf, Prime, FurMark, game ...) or by recorded load; override with idle_phase/cpu_phase/gpu_phase.",
+            Schema.Object(
+                ("idle_phase", Schema.String("Label of the idle phase (default: detected)."), false),
+                ("cpu_phase", Schema.String("Label of the CPU-only load phase (default: detected)."), false),
+                ("gpu_phase", Schema.String("Label of the GPU-only load phase (default: detected)."), false)),
+            ReadOnly: true,
+            a => ctx.Recorder.Classify(Arg.OptString(a, "idle_phase"), Arg.OptString(a, "cpu_phase"), Arg.OptString(a, "gpu_phase")));
+
+        yield return new McpTool("plan_test_series", "Plan structured test series",
+            "Optional wizard step after the baseline: an ordered protocol of fixed scenarios (idle, CPU only, GPU only, CPU+GPU, SSD, RAM) with heat-soak load phases " +
+            "(≥10 min), cool-downs, what the user should run in each (tools they already have; nothing is downloaded or started by the plugin) and the exact phase " +
+            "labels for start_measurement / mark_phase. Optional fan effect check: raise one fan output at a time to 100 % during the steady load (never lower). " +
+            "Nothing is changed. Evaluate with compare_test_series.",
+            Schema.Object(LanguageArg(),
+                ("scenarios", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(TestSeries.Scenarios.Select(s => (JsonNode)s).ToArray()) },
+                    ["description"] = "Scenarios to include (idle is always first). Default: all.",
+                }, false),
+                ("intensity", new JsonObject
+                {
+                    ["type"] = "string", ["enum"] = new JsonArray("realistic", "stress"),
+                    ["description"] = "realistic (default): benchmarks and games; stress: worst-case tools such as OCCT, Prime95, FurMark.",
+                }, false),
+                ("load_minutes", Schema.Integer("Minutes per CPU/GPU/combined load phase (default 10, at least 10 for heat soak).", TestSeries.MinLoadMinutes, 30), false),
+                ("cooldown_minutes", Schema.Integer("Minutes per cool-down (default 8; extend while temperatures have not settled).", 5, 20), false),
+                ("fan_effect", Schema.Boolean("Add the fan effect check (default false)."), false),
+                ("fan_effect_controls", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
+                    ["description"] = $"Control ids or names for the fan effect check. Default: the first {TestSeries.MaxFanEffectControls} connected non-pump outputs below 95 %.",
+                }, false)),
+            ReadOnly: true,
+            a =>
+            {
+                var e = Engine();
+                var sensors = TestSeries.SuggestSensors(e.Temperatures(true), MeasurementRecorder.CurveSources(e.FanCurves()));
+                return TestSeries.Plan(Detect(e), StringList(a, "scenarios"), Arg.OptString(a, "intensity") ?? "realistic",
+                    Arg.OptIntOrNull(a, "load_minutes") ?? TestSeries.MinLoadMinutes, Arg.OptIntOrNull(a, "cooldown_minutes") ?? 8,
+                    Arg.OptBool(a, "fan_effect") ?? false, StringList(a, "fan_effect_controls"), sensors, ctx.Profile.Snapshot(), Lang(a));
+            });
+
+        yield return new McpTool("compare_test_series", "Compare test series",
+            "Evaluates a measurement recorded with the phase labels of plan_test_series: steady-state deltas of every temperature, fan RPM and control % per scenario " +
+            "against idle, which scenario heats each sensor and raises each fan most, the effect of each fan output in the fan effect check, and whether cool-downs " +
+            "returned to idle. Built on get_measurement_summary; works while running.",
+            Schema.Object(LanguageArg(),
+                ("skip_seconds", Schema.Integer($"Ignore the first seconds of each load phase (heat soak, default 300); fan effect and recovery phases skip at most {TestSeries.ShortPhaseSkipSeconds}.", 0, 900), false)),
+            ReadOnly: true,
+            a =>
+            {
+                var skip = Arg.OptIntOrNull(a, "skip_seconds") ?? 300;
+                return TestSeries.Compare(ctx.Recorder.Summary(skip, skipFor: label => TestSeries.SkipFor(label, skip)), Lang(a));
+            });
     }
 
-    private static List<string>? SensorList(JsonObject a)
+    private static List<string>? StringList(JsonObject a, string name)
     {
-        if (a["temperature_sensors"] is null) return null;
-        if (a["temperature_sensors"] is not JsonArray arr) throw new ToolException("'temperature_sensors' must be an array of sensor ids.");
+        if (a[name] is null) return null;
+        if (a[name] is not JsonArray arr) throw new ToolException($"'{name}' must be an array of strings.");
         return arr.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s
-            : throw new ToolException("'temperature_sensors' must contain sensor id strings.")).ToList();
+            : throw new ToolException($"'{name}' must contain strings.")).ToList();
+    }
+
+    private static List<string>? SensorList(JsonObject a, string name)
+    {
+        if (a[name] is null) return null;
+        if (a[name] is not JsonArray arr) throw new ToolException($"'{name}' must be an array of sensor ids.");
+        return arr.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s
+            : throw new ToolException($"'{name}' must contain sensor id strings.")).ToList();
     }
 
     private static IEnumerable<string> ProcessNames()
