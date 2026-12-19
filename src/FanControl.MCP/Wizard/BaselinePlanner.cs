@@ -78,18 +78,29 @@ internal static class BaselinePlanner
         var radiatorFans = fans.Where(f => f.Position == "radiator").ToList();
         var gpuFans = fans.Where(f => f.Position == "gpu").ToList();
         var caseFans = fans.Where(f => f.Position is not ("cpu_cooler" or "pump" or "radiator" or "gpu")).ToList();
-        var skipped = fans.Where(f => !f.Connected).ToList();
-        caseFans.RemoveAll(f => !f.Connected);
-        cpuFans.RemoveAll(f => !f.Connected);
-        radiatorFans.RemoveAll(f => !f.Connected);
+        var skipped = fans.Where(f => !f.Connected && f.Position is not ("gpu" or "pump")).ToList();
+        // A control the user switched off in FanControl and did not describe in the wizard is left to the BIOS:
+        // assigning a curve would switch it on (set_fan_automatic enables the control).
+        var disabled = fans.Where(f => !f.Enabled && !f.Described && !skipped.Contains(f)).ToList();
+        // Calibration that puts start/stop near 100 % is a failed calibration (fan not paired, wrong RPM sensor),
+        // not a fan that needs 96 %. Its stop value would otherwise lift the floor of its whole group to ~100 %.
+        var implausible = fans.Where(f => (f.Enabled || f.Described) && f.Implausible && !skipped.Contains(f)).ToList();
+        var leftOut = disabled.Concat(implausible).Select(f => f.ControlId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // GPU fans (0-RPM mode) and pumps (tach on another header) may read 0 RPM and still be there, so "skipped" excludes them.
+        foreach (var group in new[] { caseFans, cpuFans, radiatorFans, gpuFans, pumps }) group.RemoveAll(f => skipped.Contains(f) || leftOut.Contains(f.ControlId));
         if (skipped.Count > 0) summary.Add(S($"Left untouched (0 RPM, probably empty): {string.Join(", ", skipped.Select(f => f.Name))}.", $"Unverändert gelassen (0 RPM, vermutlich leer): {string.Join(", ", skipped.Select(f => f.Name))}."));
+        if (disabled.Count > 0) summary.Add(S($"Left untouched (disabled in FanControl, speed stays with the BIOS): {string.Join(", ", disabled.Select(f => f.Name))}. Describe the fan in the wizard to include it.", $"Unverändert gelassen (in FanControl deaktiviert, die Drehzahl bleibt beim BIOS): {string.Join(", ", disabled.Select(f => f.Name))}. Beschreibe den Lüfter im Assistenten, um ihn einzubeziehen."));
+        foreach (var f in implausible)
+            warnings.Add(S($"'{f.Name}' was left out: its calibration looks implausible (start {f.Start:0} %, stop {f.Stop:0} %). Check that the right RPM sensor is paired, run FanControl's calibration again, then propose the plan again.", $"'{f.Name}' wurde ausgelassen: Die Kalibrierung wirkt unplausibel (Start {f.Start:0} %, Stopp {f.Stop:0} %). Prüfe, ob der richtige Drehzahlsensor gekoppelt ist, kalibriere in FanControl neu und lass den Plan dann neu erstellen."));
+        foreach (var f in fans.Where(f => !f.Enabled && f.Described && !f.Implausible && !skipped.Contains(f)))
+            summary.Add(S($"'{f.Name}' is disabled in FanControl; applying the plan enables it.", $"'{f.Name}' ist in FanControl deaktiviert; der Plan schaltet es ein."));
 
         // ---------------------------------------------------------------- CPU cooler fans
         if (cpuTempId is not null && cpuFans.Count > 0)
         {
             var floor = Floor(cpuFans, t.CpuFloor);
             AddCurve(actions, "MCP CPU", "$cpuAvg", ComponentShape(goal, cpuLim, floor), t.HystUp, t.HystDown, t.RtUp, t.RtDown);
-            foreach (var f in cpuFans) Assign(actions, f, "MCP CPU", t, Math.Max(floor - 5, 0), 0);
+            foreach (var f in cpuFans) Assign(actions, f, "MCP CPU", t, Math.Max(floor - 5, floorByControl[f.ControlId]), 0);
             summary.Add(S($"CPU cooler: {floor} % floor, 100 % by {cpuLim.F:0} °C ({cpuLim.Family}: no clock loss below ~{cpuLim.N:0} °C).", $"CPU-Kühler: Untergrenze {floor} %, 100 % bei {cpuLim.F:0} °C ({cpuLim.Family}: kein Taktverlust unter ~{cpuLim.N:0} °C)."));
         }
 
@@ -122,7 +133,7 @@ internal static class BaselinePlanner
                     AddCurve(actions, "MCP Radiator", "$cpuSlow", ComponentShape(goal, cpuLim, floor), 4, 4, 5, 10);
                     warnings.Add(S("No liquid temperature is visible to FanControl. Radiator fans fall back to a 45 s CPU average with 4 °C hysteresis. Better: a plugin that exposes the coolant sensor (FanControl.CorsairLink, FanControl.NzxtKraken, AquacomputerDevices, Liquidctl, HWInfo) or a 10K thermistor on a T_SENSOR header.", "FanControl sieht keine Wassertemperatur. Die Radiatorlüfter nutzen ersatzweise einen 45-s-Mittelwert der CPU mit 4 °C Hysterese. Besser: ein Plugin, das den Wassersensor liefert (FanControl.CorsairLink, FanControl.NzxtKraken, AquacomputerDevices, Liquidctl, HWInfo), oder ein 10K-Thermistor am T_SENSOR-Anschluss."));
                 }
-                foreach (var f in radiatorFans) Assign(actions, f, "MCP Radiator", t, Math.Max(floor - 5, 0), 0);
+                foreach (var f in radiatorFans) Assign(actions, f, "MCP Radiator", t, Math.Max(floor - 5, floorByControl[f.ControlId]), 0);
             }
             var radPos = SetupWizard.Get(profile, "cpu.cooler.radiatorPosition")?.ToString();
             var radDir = SetupWizard.Get(profile, "cpu.cooler.radiatorDirection")?.ToString();
@@ -174,7 +185,12 @@ internal static class BaselinePlanner
             var intakeOffset = 0; var exhaustOffset = 0;
             if (intakes > 0 && exhausts > 0)
             {
-                if (intakes >= exhausts) exhaustOffset = -5;
+                // Slow the exhausts down, unless that takes one below its stall floor: then speed the intakes up instead.
+                if (intakes >= exhausts)
+                {
+                    if (caseFans.Where(f => f.Direction == "exhaust").All(f => floorByControl[f.ControlId] <= floor - 5)) exhaustOffset = -5;
+                    else intakeOffset = 5;
+                }
                 else { intakeOffset = 5; warnings.Add(S($"More exhaust ({exhausts}) than intake ({intakes}) fans: negative pressure pulls dust through unfiltered gaps. Intakes run 5 % faster to compensate; consider flipping a fan to intake.", $"Mehr Auslass- ({exhausts}) als Einlasslüfter ({intakes}): Unterdruck zieht Staub durch ungefilterte Spalten. Die Einlässe laufen zum Ausgleich 5 % schneller; erwäge, einen Lüfter auf Einlass zu drehen.")); }
                 summary.Add(S($"Slight positive pressure: {intakes} intake vs {exhausts} exhaust fan(s), {(exhaustOffset != 0 ? "exhausts -5 %" : "intakes +5 %")}.", $"Leichter Überdruck: {intakes} Einlass- gegen {exhausts} Auslasslüfter, {(exhaustOffset != 0 ? "Auslässe -5 %" : "Einlässe +5 %")}."));
             }
@@ -192,7 +208,12 @@ internal static class BaselinePlanner
             foreach (var f in caseFans)
             {
                 var offset = f.Direction == "intake" ? intakeOffset : f.Direction == "exhaust" ? exhaustOffset : 0;
-                Assign(actions, f, "MCP Case", t, allowZero ? 0 : Math.Max(floor - 5, 0), offset);
+                var fanFloor = floorByControl[f.ControlId];
+                // A negative pressure offset applies at the bottom of the curve too: never let it take a fan below its stall floor.
+                // Also with zero-RPM (allowZero): there the fan may stop at idle, but whenever the curve runs it, it must not
+                // sit between 0 and its stop value, where it stalls or clicks.
+                if (offset < 0) offset = Math.Min(0, Math.Max(offset, fanFloor - floor));
+                Assign(actions, f, "MCP Case", t, allowZero ? 0 : Math.Min(Math.Max(floor - 5, fanFloor), floor + offset), offset);
             }
             summary.Add(S($"Case fans: {(allowZero ? "may stop at idle" : $"{floor} % floor")}, reach 100 % around {caseN + 10:0} °C of the hotter component.", $"Gehäuselüfter: {(allowZero ? "dürfen im Leerlauf stehen" : $"Untergrenze {floor} %")}, 100 % bei etwa {caseN + 10:0} °C des wärmeren Bauteils."));
         }
@@ -312,25 +333,34 @@ internal static class BaselinePlanner
         actions.Add(a);
     }
 
-    private sealed record FanInfo(string ControlId, string Name, string Position, string Direction, int Count, double Stop, bool Connected);
+    private sealed record FanInfo(string ControlId, string Name, string Position, string Direction, int Count, double Start, double Stop, bool Connected, bool Enabled, bool Described)
+    {
+        /// <summary>Start/stop near the top of the range: a failed calibration, not a real fan characteristic.</summary>
+        public bool Implausible => Stop >= 60 || Start >= 70;
+    }
 
     private static List<FanInfo> Fans(JsonObject profile, JsonObject detection)
     {
         var described = (profile["fans"] as JsonArray ?? []).OfType<JsonObject>()
             .Where(f => f["controlId"] is not null).ToDictionary(f => f["controlId"]!.ToString(), StringComparer.OrdinalIgnoreCase);
         var controls = (detection["controls"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        // GPU fan outputs the detector tied to a GPU (e.g. "Intel(R) Arc(TM) B580 Graphics - Fan 1" from the IntelCtlLibrary plugin).
+        var gpuControls = (detection["gpus"] as JsonArray ?? []).OfType<JsonObject>().Where(g => g["integrated"]?.GetValue<bool>() != true)
+            .SelectMany(g => g["controlIds"] as JsonArray ?? []).Select(x => x?.ToString()).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var list = new List<FanInfo>();
         foreach (var c in controls)
         {
             var id = c["controlId"]?.ToString();
             if (id is null) continue;
             var d = described.GetValueOrDefault(id);
-            var position = d?["position"]?.ToString() ?? GuessPosition(c);
+            var position = d?["position"]?.ToString() ?? (gpuControls.Contains(id) ? "gpu" : GuessPosition(c));
             var direction = d?["direction"]?.ToString() ?? (position is "cpu_cooler" or "pump" or "gpu" ? "internal" : GuessDirection(c));
             var count = (int)(Num(d?["count"]) ?? 1);
+            var start = Num(c["start"]) ?? 0;
             var stop = Num(c["stop"]) ?? 0;
             var connected = c["connected"]?.GetValue<bool?>() != false;
-            list.Add(new FanInfo(id, c["name"]?.ToString() ?? id, position, direction, Math.Max(count, 1), stop, connected));
+            var enabled = c["enabled"]?.GetValue<bool?>() != false;
+            list.Add(new FanInfo(id, c["name"]?.ToString() ?? id, position, direction, Math.Max(count, 1), start, stop, connected, enabled, d?["position"] is not null));
         }
         return list;
     }
@@ -339,7 +369,7 @@ internal static class BaselinePlanner
     {
         var n = $"{c["name"]} {c["originalName"]} {c["controlId"]}".ToLowerInvariant();
         if (n.Contains("pump")) return "pump";
-        if (n.Contains("nvapi") || n.Contains("adlx") || n.Contains("gpu")) return "gpu";
+        if (n.Contains("nvapi") || n.Contains("adlx") || n.Contains("intelctllibrary") || n.Contains("gpu")) return "gpu";
         if (n.Contains("cpu")) return "cpu_cooler";
         if (n.Contains("rad") || n.Contains("aio")) return "radiator";
         return "other";
@@ -352,6 +382,6 @@ internal static class BaselinePlanner
     }
 
     private static double? Num(JsonNode? n) => n is JsonValue v
-        ? v.TryGetValue<double>(out var d) ? d : v.TryGetValue<int>(out var i) ? i : v.TryGetValue<string>(out var s) && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? d : null
+        ? v.TryGetValue<double>(out var d) ? d : v.TryGetValue<int>(out var i) ? i : v.TryGetValue<float>(out var f) ? f : v.TryGetValue<long>(out var l) ? l : v.TryGetValue<string>(out var s) && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out d) ? d : null
         : null;
 }
