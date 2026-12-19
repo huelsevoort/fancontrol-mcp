@@ -140,8 +140,11 @@ internal sealed class MeasurementRecorder : IDisposable
         }
     }
 
-    /// <summary>Per-phase averages/maxima; the first <paramref name="skipSeconds"/> of every phase are ignored (settling).</summary>
-    public JsonObject Summary(int skipSeconds)
+    /// <summary>
+    /// Per-phase averages/maxima; the first <paramref name="skipSeconds"/> of every phase are ignored (settling), or what
+    /// <paramref name="skipFor"/> returns for a phase label.
+    /// </summary>
+    public JsonObject Summary(int skipSeconds, Func<string, int>? skipFor = null)
     {
         List<Sample> samples;
         lock (_lock) samples = [.. _samples];
@@ -150,7 +153,8 @@ internal sealed class MeasurementRecorder : IDisposable
         {
             var list = group.ToList();
             var start = list[0].Time;
-            var settled = list.Where(s => (s.Time - start).TotalSeconds >= skipSeconds).ToList();
+            var skip = skipFor?.Invoke(group.Key) ?? skipSeconds;
+            var settled = list.Where(s => (s.Time - start).TotalSeconds >= skip).ToList();
             if (settled.Count == 0) settled = list;
             var keys = settled.SelectMany(s => s.Values.Keys).Distinct().OrderBy(k => Order(k)).ThenBy(k => k);
             var metrics = new JsonObject();
@@ -167,6 +171,7 @@ internal sealed class MeasurementRecorder : IDisposable
                 ["from"] = start.ToString("HH:mm:ss"),
                 ["to"] = list[^1].Time.ToString("HH:mm:ss"),
                 ["samplesUsed"] = settled.Count,
+                ["skippedSeconds"] = skip,
                 ["metrics"] = metrics,
                 ["gpuLimitReasons"] = new JsonObject(throttled.Select(t => KeyValuePair.Create(t.Key, (JsonNode?)JsonValue.Create(t.Count())))),
             });

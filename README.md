@@ -127,7 +127,8 @@ each load phase at least 10 minutes (heat soak) followed by a cool-down until te
 run (realistic: Cinebench, a game benchmark; stress: OCCT, Prime95, FurMark; SSD/RAM: CrystalDiskMark, OCCT Memory, TestMem5) and the exact
 phase labels for `start_measurement` / `mark_phase`. The plugin starts and downloads nothing: you run the tools you already have.
 An optional **fan effect check** raises one fan output at a time to 100 % during the steady combined load (after a restore point, guard on,
-never lowering any fan, pumps left alone) and restores it. `compare_test_series` then shows steady-state deltas against idle, which load heats
+never lowering any fan, pumps left alone, by name or by the wizard profile) and hands it back to automatic right after each
+5-minute effect phase, so no test override can end up in `save_config`. `compare_test_series` then shows steady-state deltas against idle, which load heats
 which sensor (e.g. GPU load → SSD temperature), which fans react, and how much each output cools each sensor.
 
 ## Built-in knowledge

@@ -15,14 +15,20 @@ internal static class TestSeries
     public static readonly string[] Scenarios = ["idle", "cpu", "gpu", "both", "ssd", "ram"];
     private static readonly string[] LoadScenarios = ["cpu", "gpu", "both", "ssd", "ram"];
     public const int MinLoadMinutes = 10;
-    public const int FanEffectMinutes = 4;
+    public const int FanEffectMinutes = 5;
+    public const int RecoveryMinutes = 4;
+    /// <summary>
+    /// Fan effect and recovery phases run while the load is already steady, so only the fan's own settling (~2 min) is skipped.
+    /// Shorter than those phases so the comparison never falls back to the warm-up samples.
+    /// </summary>
+    public const int ShortPhaseSkipSeconds = 120;
     public const int MaxFanEffectControls = 4;
 
     // ------------------------------------------------------------------ plan
 
     /// <summary>The ordered protocol. <paramref name="scenarios"/> null = all six; idle is always first.</summary>
     public static JsonObject Plan(JsonObject detection, IReadOnlyCollection<string>? scenarios = null, string intensity = "realistic",
-        int loadMinutes = MinLoadMinutes, int cooldownMinutes = 8, bool fanEffect = false, IReadOnlyCollection<string>? fanEffectControls = null, IReadOnlyList<string>? temperatureSensors = null, string lang = "en")
+        int loadMinutes = MinLoadMinutes, int cooldownMinutes = 8, bool fanEffect = false, IReadOnlyCollection<string>? fanEffectControls = null, IReadOnlyList<string>? temperatureSensors = null, JsonObject? profile = null, string lang = "en")
     {
         string S(string en, string de) => Loc.Say(lang, en, de);
         var stress = string.Equals(intensity, "stress", StringComparison.OrdinalIgnoreCase);
@@ -55,7 +61,7 @@ internal static class TestSeries
                     if (id is null || name is null) continue;
                     if (fanEffectControls is { Count: > 0 } && !fanEffectControls.Any(f => string.Equals(f, id, StringComparison.OrdinalIgnoreCase) || string.Equals(f, name, StringComparison.OrdinalIgnoreCase))) continue;
                     if (c["connected"]?.GetValue<bool?>() == false || c["enabled"]?.GetValue<bool?>() == false) continue;
-                    if ($"{name} {c["originalName"]}".Contains("pump", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (IsPump(id, $"{name} {c["originalName"]}", profile)) continue;
                     var pct = c["percent"] is JsonValue v && v.TryGetValue<double>(out var p) ? p : (double?)null;
                     if (pct >= 95) continue;
                     fxControls.Add(new JsonObject { ["controlId"] = id, ["name"] = name, ["percentAtPlanTime"] = pct, ["raiseTo"] = 100, ["phase"] = $"{Prefix}fx {name}" });
@@ -127,13 +133,15 @@ internal static class TestSeries
                 {
                     ["phase"] = c["phase"]!.ToString(), ["scenario"] = fxHost, ["kind"] = "fan_effect", ["minutes"] = FanEffectMinutes,
                     ["title"] = S($"Fan effect: {c["name"]} at 100 %", $"Lüfter-Effekt: {c["name"]} auf 100 %"),
-                    ["run"] = S($"Keep the {fxHost} load running. Raise only '{c["name"]}' to 100 %, everything else unchanged; restore afterwards.",
-                                $"Die {fxHost}-Last weiterlaufen lassen. Nur „{c["name"]}“ auf 100 % anheben, alles andere unverändert; danach wiederherstellen."),
+                    ["run"] = S($"Keep the {fxHost} load running. Raise only '{c["name"]}' to 100 %, everything else unchanged; hand it back right after this phase.",
+                                $"Die {fxHost}-Last weiterlaufen lassen. Nur „{c["name"]}“ auf 100 % anheben, alles andere unverändert; direkt nach dieser Phase zurückgeben."),
                     ["controlId"] = c["controlId"]!.ToString(), ["raiseTo"] = 100, ["suggestedTools"] = new JsonArray(),
+                    ["afterwards"] = $"restore_restore_point(<id from create_restore_point>), then set_fan_automatic(\"{c["controlId"]}\") unless that output was deliberately manual before the series.",
                 });
                 fxPhases.Add(new JsonObject
                 {
-                    ["phase"] = $"{Prefix}{fxHost} again", ["scenario"] = fxHost, ["kind"] = "load", ["minutes"] = 3,
+                    // Numbered: get_measurement_summary groups by label, so a repeated label would merge separate recoveries.
+                    ["phase"] = $"{Prefix}{fxHost} again {fxPhases.Count / 2 + 1}", ["scenario"] = fxHost, ["kind"] = "load", ["minutes"] = RecoveryMinutes,
                     ["title"] = S("Back to normal fan settings", "Zurück zu den normalen Lüftereinstellungen"),
                     ["run"] = S("Load keeps running; fans are back on their curves (restore point). Lets temperatures return before the next output.",
                                 "Last läuft weiter; Lüfter wieder auf ihren Kurven (Wiederherstellungspunkt). Temperaturen kehren zurück, bevor der nächste Ausgang dran ist."),
@@ -193,11 +201,26 @@ internal static class TestSeries
                 $"start_measurement(phase=\"{Prefix}idle\", guard=true, max_minutes={maxMinutes}, interval_seconds=5{sensorArg}). Never pass guard=false.",
                 "Walk through 'phases' in order: tell the user what to run (run, suggestedTools), call mark_phase with the exact 'phase' label the moment the load starts or stops, wait 'minutes'.",
                 "Cool-downs: check get_measurement_summary(skip_seconds=0) and extend the pause until CPU/GPU are within ~3 °C of the idle phase.",
-                "fan_effect phases: create_restore_point first; set_fan_speed(controlId, 100) only if that is higher than the output's current percent (never lower any fan, never touch CPU/GPU/pump settings otherwise); mark_phase; after 'minutes' restore_restore_point and mark_phase with the next label.",
+                "fan_effect phases: create_restore_point first; set_fan_speed(controlId, 100) only if that is higher than the output's current percent (never lower any fan, never touch CPU/GPU/pump settings otherwise); mark_phase; after 'minutes' IMMEDIATELY hand the output back ('afterwards': restore_restore_point, then set_fan_automatic) before anything else, then mark_phase with the next label. Never leave an output at a manual 100 %.",
+                "If the series is interrupted or abandoned during a fan_effect phase, restore and set_fan_automatic that output first.",
                 "If the guard event fires, stop the series and let the system cool down.",
+                "Before any save_config: make sure every fan_effect output is back on automatic (list_controls; set_fan_automatic) so no test override is saved.",
                 "At the end: stop_measurement, then compare_test_series and explain which component heats which sensor, which fans react and what each fan output changed."),
         };
     }
+
+    /// <summary>A pump by the wizard profile (fans[].position or role "pump") or by its name.</summary>
+    internal static bool IsPump(string controlId, string names, JsonObject? profile)
+    {
+        var entry = (profile?["fans"] as JsonArray)?.OfType<JsonObject>()
+            .FirstOrDefault(f => string.Equals(f["controlId"]?.ToString(), controlId, StringComparison.OrdinalIgnoreCase));
+        if (entry is not null && (entry["position"]?.ToString() == "pump" || entry["role"]?.ToString() == "pump")) return true;
+        return names.Contains("pump", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Seconds to skip at the start of a phase: fan effect and recovery phases are short and start under steady load.</summary>
+    internal static int SkipFor(string label, int defaultSkip) =>
+        Key(label) == "fx" || label.Contains(" again", StringComparison.OrdinalIgnoreCase) ? Math.Min(defaultSkip, ShortPhaseSkipSeconds) : defaultSkip;
 
     private static readonly string[] SensorHints =
         ["ssd", "nvme", "drive", "disk", "composite", "dimm", "memory", "liquid", "coolant", "water", "chipset", "pch", "vrm", "ambient", "hot spot", "hotspot"];
@@ -296,7 +319,8 @@ internal static class TestSeries
         {
             var p = phases[i];
             if (Key(p.Label) != "fx") continue;
-            var reference = phases.Take(i).LastOrDefault(x => LoadScenarios.Contains(Key(x.Label)));
+            // The load phase right before this one (the host load or the previous recovery), never a later or merged group.
+            var reference = i > 0 && LoadScenarios.Contains(Key(phases[i - 1].Label)) ? phases[i - 1] : default;
             if (reference.Label is null) continue;
             var temps = Deltas(p.Metrics, reference.Metrics, IsTemp);
             var ordered = temps.OfType<JsonObject>().OrderBy(t => t["delta"]!.GetValue<double>()).ToList();

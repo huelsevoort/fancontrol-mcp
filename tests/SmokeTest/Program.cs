@@ -544,23 +544,34 @@ void TestSeriesTests()
             {"controlId":"/lpc/c/control/1","name":"Front","percent":35,"connected":true},
             {"controlId":"/lpc/c/control/2","name":"AIO Pump","percent":100,"connected":true},
             {"controlId":"/lpc/c/control/3","name":"Rear","percent":98,"connected":true},
-            {"controlId":"/lpc/c/control/4","name":"Empty","percent":30,"connected":false}
+            {"controlId":"/lpc/c/control/4","name":"Empty","percent":30,"connected":false},
+            {"controlId":"/lpc/c/control/5","name":"Fan #6","percent":60,"connected":true},
+            {"controlId":"/lpc/c/control/6","name":"Top","percent":40,"connected":true}
           ]
         }
         """)!.AsObject();
-    var plan = FanControl.MCP.Wizard.TestSeries.Plan(detection, fanEffect: true, temperatureSensors: ["/nvme/0/temperature/0"]);
+    var profileWithPump = JsonNode.Parse("""{"fans":[{"controlId":"/LPC/C/CONTROL/5","position":"pump"}]}""")!.AsObject();
+    var plan = FanControl.MCP.Wizard.TestSeries.Plan(detection, fanEffect: true, temperatureSensors: ["/nvme/0/temperature/0"], profile: profileWithPump);
     var labels = plan["phases"]!.AsArray().Select(p => p!["phase"]!.ToString()).ToList();
     Check("test series: order with cool-downs and fan effect inside the combined load",
-        labels.SequenceEqual(["TS idle", "TS cpu", "TS cool cpu", "TS gpu", "TS cool gpu", "TS both", "TS fx CPU Fan", "TS both again", "TS fx Front", "TS cool both", "TS ssd", "TS cool ssd", "TS ram", "TS cool ram"]),
+        labels.SequenceEqual(["TS idle", "TS cpu", "TS cool cpu", "TS gpu", "TS cool gpu", "TS both", "TS fx CPU Fan", "TS both again 1", "TS fx Front", "TS both again 2", "TS fx Top", "TS cool both", "TS ssd", "TS cool ssd", "TS ram", "TS cool ram"]),
         string.Join(" | ", labels));
-    var loads = plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "load" && !p["phase"]!.ToString().EndsWith("again")).ToList();
+    var loads = plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "load" && !p["phase"]!.ToString().Contains(" again")).ToList();
     Check("test series: every load phase ≥ 10 min (heat soak)", loads.Count == 5 && loads.All(p => p!["minutes"]!.GetValue<int>() >= 10));
     var fx = plan["fanEffectControls"]!.AsArray().Select(c => c!["name"]!.ToString()).ToList();
-    Check("test series: fan effect skips pump, disconnected and ~100 % outputs, only raises", fx.SequenceEqual(["CPU Fan", "Front"])
+    Check("test series: labels unique (Summary groups by label)", labels.Distinct().Count() == labels.Count);
+    Check("test series: fan effect and recovery phases outlast their skip",
+        plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "fan_effect" || p["phase"]!.ToString().Contains(" again"))
+            .All(p => p!["minutes"]!.GetValue<int>() * 60 >= FanControl.MCP.Wizard.TestSeries.SkipFor(p["phase"]!.ToString(), 300) + 120)
+        && FanControl.MCP.Wizard.TestSeries.SkipFor("TS both", 300) == 300 && FanControl.MCP.Wizard.TestSeries.SkipFor("TS fx Front", 300) == 120
+        && FanControl.MCP.Wizard.TestSeries.SkipFor("TS both again 2", 60) == 60);
+    Check("test series: every fan effect phase hands the output back",
+        plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "fan_effect").All(p => p!["afterwards"]!.ToString().Contains("set_fan_automatic(\"" + p["controlId"] + "\")")));
+    Check("test series: fan effect skips pumps (name and profile), disconnected and ~100 % outputs, only raises", fx.SequenceEqual(["CPU Fan", "Front", "Top"])
         && plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "fan_effect").All(p => p!["raiseTo"]!.GetValue<int>() == 100), string.Join(", ", fx));
     var instr = string.Join("\n", plan["instructions"]!.AsArray().Select(i => i!.ToString()));
     Check("test series: instructions keep the guard on and record extra sensors",
-        instr.Contains("guard=true") && instr.Contains("/nvme/0/temperature/0") && plan["totalMinutes"]!.GetValue<int>() == plan["phases"]!.AsArray().Sum(p => p!["minutes"]!.GetValue<int>()));
+        instr.Contains("guard=true") && instr.Contains("/nvme/0/temperature/0") && instr.Contains("save_config") && instr.Contains("abandoned") && plan["totalMinutes"]!.GetValue<int>() == plan["phases"]!.AsArray().Sum(p => p!["minutes"]!.GetValue<int>()));
     var noGpu = FanControl.MCP.Wizard.TestSeries.Plan(JsonNode.Parse("""{"gpus":[{"name":"Radeon iGPU","integrated":true}],"controls":[]}""")!.AsObject(),
         ["cpu", "gpu", "both"], loadMinutes: 3, lang: "de");
     var noGpuLabels = noGpu["phases"]!.AsArray().Select(p => p!["phase"]!.ToString()).ToList();
@@ -599,6 +610,8 @@ void TestSeriesTests()
             Phase("TS cool gpu", 48, 40, 42, 700),
             Phase("TS both", 85, 75, 48, 1300),
             Phase("TS fx Front", 83, 71, 46, 1800),
+            Phase("TS both again 1", 86, 76, 48, 1300),
+            Phase("TS fx Top", 84, 75, 47, 1300),
             Phase("TS ssd", 42, 36, 68, 650)),
     };
     var cmp = FanControl.MCP.Wizard.TestSeries.Compare(summary);
@@ -612,6 +625,10 @@ void TestSeriesTests()
     var effect = cmp["fanEffects"]![0]!;
     Check("test series: fan effect against the interrupted load", effect["output"]!.ToString() == "Front" && effect["comparedWith"]!.ToString() == "TS both"
         && effect["bestDrop"]!["metric"]!.ToString() == "gpu_temp_c" && effect["bestDrop"]!["delta"]!.GetValue<double>() == -4, effect.ToJsonString());
+    var effect2 = cmp["fanEffects"]![1]!;
+    Check("test series: second fan effect against its own recovery phase", effect2["comparedWith"]!.ToString() == "TS both again 1"
+        && effect2["bestDrop"]!["metric"]!.ToString() == "cpu_temp_c" && effect2["bestDrop"]!["delta"]!.GetValue<double>() == -2, effect2.ToJsonString());
+    Check("test series: recovery phase is not a scenario", cmp["scenarios"]!.AsArray().Count(x => x!["scenario"]!.ToString() == "both") == 1);
     var cools = cmp["cooldowns"]!.AsArray();
     Check("test series: cool-down recovery (cpu ok, gpu cool-down too warm)", cools[0]!["recovered"]!.GetValue<bool>() && !cools[1]!["recovered"]!.GetValue<bool>(), cools.ToJsonString());
     Check("test series: no idle phase -> error", FanControl.MCP.Wizard.TestSeries.Compare(new JsonObject { ["phases"] = new JsonArray(Phase("TS cpu", 1, 1, 1, 1)) })["error"] is not null);

@@ -261,7 +261,7 @@ internal static class WizardTools
                 var sensors = TestSeries.SuggestSensors(e.Temperatures(true), MeasurementRecorder.CurveSources(e.FanCurves()));
                 return TestSeries.Plan(Detect(e), StringList(a, "scenarios"), Arg.OptString(a, "intensity") ?? "realistic",
                     Arg.OptIntOrNull(a, "load_minutes") ?? TestSeries.MinLoadMinutes, Arg.OptIntOrNull(a, "cooldown_minutes") ?? 8,
-                    Arg.OptBool(a, "fan_effect") ?? false, StringList(a, "fan_effect_controls"), sensors, Lang(a));
+                    Arg.OptBool(a, "fan_effect") ?? false, StringList(a, "fan_effect_controls"), sensors, ctx.Profile.Snapshot(), Lang(a));
             });
 
         yield return new McpTool("compare_test_series", "Compare test series",
@@ -269,9 +269,13 @@ internal static class WizardTools
             "against idle, which scenario heats each sensor and raises each fan most, the effect of each fan output in the fan effect check, and whether cool-downs " +
             "returned to idle. Built on get_measurement_summary; works while running.",
             Schema.Object(LanguageArg(),
-                ("skip_seconds", Schema.Integer("Ignore the first seconds of each phase (heat soak, default 300).", 0, 900), false)),
+                ("skip_seconds", Schema.Integer($"Ignore the first seconds of each load phase (heat soak, default 300); fan effect and recovery phases skip at most {TestSeries.ShortPhaseSkipSeconds}.", 0, 900), false)),
             ReadOnly: true,
-            a => TestSeries.Compare(ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 300), Lang(a)));
+            a =>
+            {
+                var skip = Arg.OptIntOrNull(a, "skip_seconds") ?? 300;
+                return TestSeries.Compare(ctx.Recorder.Summary(skip, label => TestSeries.SkipFor(label, skip)), Lang(a));
+            });
     }
 
     private static List<string>? StringList(JsonObject a, string name)
