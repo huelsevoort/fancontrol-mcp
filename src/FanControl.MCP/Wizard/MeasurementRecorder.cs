@@ -200,22 +200,23 @@ internal sealed class MeasurementRecorder : IDisposable
 
     /// <summary>
     /// Per-phase averages/maxima of the measurement in memory, or of a saved CSV (<paramref name="file"/>: "latest", a file
-    /// name from the measurement folder). The first <paramref name="skipSeconds"/> of every phase are ignored (settling).
+    /// name from the measurement folder). The first <paramref name="skipSeconds"/> of every phase are ignored (settling), or what
+    /// <paramref name="skipFor"/> returns for a phase label.
     /// </summary>
-    public JsonObject Summary(int skipSeconds, string? file = null)
+    public JsonObject Summary(int skipSeconds, string? file = null, Func<string, int>? skipFor = null)
     {
         if (!string.IsNullOrWhiteSpace(file))
         {
             var path = MeasurementFile.Find(MeasurementDirectory, file);
             var rows = MeasurementFile.Read(path).Select(r => new Sample(r.Time, r.Phase, r.Values, r.GpuThrottle)).ToList();
-            var fromFile = Summarize(rows, skipSeconds, null);
+            var fromFile = Summarize(rows, skipSeconds, null, skipFor);
             fromFile["file"] = path;
             return fromFile;
         }
         List<Sample> samples;
         string? running;
         lock (_lock) { samples = [.. _samples]; running = _timer is not null ? _phase : null; }
-        var result = Summarize(samples, skipSeconds, running);
+        var result = Summarize(samples, skipSeconds, running, skipFor);
         var status = Status();
         result["file"] = status["file"]?.DeepClone();
         if (samples.Count == 0)
@@ -225,7 +226,7 @@ internal sealed class MeasurementRecorder : IDisposable
     }
 
     /// <summary>The per-phase summary of <paramref name="samples"/>; <paramref name="runningPhase"/> is the phase still being recorded, if any.</summary>
-    internal static JsonObject Summarize(List<Sample> samples, int skipSeconds, string? runningPhase)
+    internal static JsonObject Summarize(List<Sample> samples, int skipSeconds, string? runningPhase, Func<string, int>? skipFor = null)
     {
         // Recorded time per phase: gaps between consecutive samples of the same phase (a re-run phase adds up, pauses do not).
         var durations = new Dictionary<string, double>();
@@ -242,7 +243,8 @@ internal sealed class MeasurementRecorder : IDisposable
         {
             var list = group.ToList();
             var start = list[0].Time;
-            var settled = list.Where(s => (s.Time - start).TotalSeconds >= skipSeconds).ToList();
+            var skip = skipFor?.Invoke(group.Key) ?? skipSeconds;
+            var settled = list.Where(s => (s.Time - start).TotalSeconds >= skip).ToList();
             if (settled.Count == 0) settled = list;
             var keys = settled.SelectMany(s => s.Values.Keys).Distinct().OrderBy(k => Order(k)).ThenBy(k => k);
             var metrics = new JsonObject();
@@ -271,6 +273,7 @@ internal sealed class MeasurementRecorder : IDisposable
                 ["to"] = list[^1].Time.ToString("HH:mm:ss"),
                 ["minutes"] = Math.Round(seconds / 60, 1),
                 ["samplesUsed"] = settled.Count,
+                ["skippedSeconds"] = skip,
                 ["metrics"] = metrics,
                 ["gpuLimitReasons"] = new JsonObject(throttled.Select(t => KeyValuePair.Create(t.Key, (JsonNode?)JsonValue.Create(t.Count())))),
                 ["hint"] = hint,

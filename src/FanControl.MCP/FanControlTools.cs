@@ -22,7 +22,8 @@ internal static class FanControlTools
         other tool reads and changes them by id like any item, and set_hidden shows or hides one.
         For a first-time or complete setup ("set up my fans", "optimise everything"), run the guided setup: setup_wizard ->
         interview the user step by step -> save_system_profile -> propose_baseline_config -> confirm -> apply_baseline_config ->
-        validate under real load with start_measurement / mark_phase / get_measurement_summary -> save_config when the user agrees.
+        validate under real load with start_measurement / mark_phase / get_measurement_summary (optionally the structured series:
+        plan_test_series -> compare_test_series) -> save_config when the user agrees.
         Controls are the fan/pump outputs FanControl drives (0-100 %). A control either follows its fan curve
         (automatic) or a fixed manual percentage. Changes take effect within about a second but are NOT written to
         the configuration file until save_config is called; loading a config or restarting FanControl reverts them.
