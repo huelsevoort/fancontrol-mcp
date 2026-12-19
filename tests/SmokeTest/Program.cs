@@ -116,6 +116,13 @@ try
 
     var status = await Call("get_status");
     Check("get_status", status?["isError"]?.GetValue<bool>() == false);
+    // test-compat.ps1 -Live: the plugin was loaded by a real FanControl and must have found its engine in that mode.
+    if (args.SkipWhile(a => a != "--expect-mode").Skip(1).FirstOrDefault() is { } expectMode)
+    {
+        var st = status?["structuredContent"];
+        Check($"engine attached in {expectMode} mode", st?["engineAttached"]?.GetValue<bool>() == true && st?["mode"]?.GetValue<string>() == expectMode,
+            $"mode={st?["mode"]}, fanControlVersion={st?["fanControlVersion"]}, engineError={st?["engineError"]}");
+    }
 
     var snapshot = await Call("get_snapshot");
     if (remote is null)

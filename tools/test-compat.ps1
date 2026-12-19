@@ -14,6 +14,12 @@
 .PARAMETER BuildAgainst
     Version to compile against. Default 257, as releases. "latest" shows whether the source still compiles on the newest one.
 
+.PARAMETER Live
+    Then also start the real FanControl of the target version with the plugin in its Plugins folder, as a user installs it:
+    first the desktop app, then (from V268 on) the Windows service. The SmokeTest runs against each one's MCP endpoint and
+    checks that the plugin found FanControl's engine in that mode. Needs Windows and admin rights (FanControl loads its
+    hardware driver, and the service is registered with sc.exe); stops every FanControl it started. No fans are needed.
+
 .PARAMETER NoBuild
     Reuse the build in <WorkDir>\build instead of building (CI builds once and tests that output on every version).
 
@@ -24,11 +30,14 @@
     ./tools/test-compat.ps1 -FanControl 289
 .EXAMPLE
     ./tools/test-compat.ps1 -FanControl latest -BuildAgainst latest
+.EXAMPLE
+    ./tools/test-compat.ps1 -FanControl 289 -Live
 #>
 param(
     [Parameter(Mandatory)][string]$FanControl,
     [string]$BuildAgainst = '257',
     [switch]$NoBuild,
+    [switch]$Live,
     [string]$WorkDir
 )
 
@@ -88,3 +97,91 @@ $env:FANCONTROL_DIR = $targetFc
 dotnet (Join-Path $run 'SmokeTest.dll')
 if ($LASTEXITCODE) { throw "SmokeTest failed on FanControl V$FanControl." }
 Write-Host "SmokeTest passed: plugin built against $built, run on V$FanControl. Plugin DLL: $build\FanControl.MCP.dll"
+
+if (-not $Live) { return }
+
+# ---------------------------------------------------------------- live: the real FanControl loads the plugin
+$port = 48620
+$endpoint = "http://127.0.0.1:$port/mcp"
+$serviceName = 'FanControl.Service'
+
+function Get-PluginStatus {
+    $body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status","arguments":{}}}'
+    try {
+        $res = Invoke-RestMethod $endpoint -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 5 `
+            -Headers @{ Accept = 'application/json, text/event-stream'; 'MCP-Protocol-Version' = '2025-06-18' }
+        return $res.result.structuredContent
+    } catch { return $null }
+}
+
+function Wait-Engine([string]$mode, [int]$seconds = 180) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    $last = $null
+    while ((Get-Date) -lt $deadline) {
+        $last = Get-PluginStatus
+        if ($last -and $last.engineAttached) { Write-Host "Plugin answers in $($last.mode) mode, engine attached."; return $true }
+        Start-Sleep -Seconds 2
+    }
+    if ($last) { Write-Host "Plugin answers, but the engine is not attached: $($last.engineError)" }
+    else { Write-Host "No answer from $endpoint within $seconds s ($mode)." }
+    return $false
+}
+
+function Show-Diagnostics([string]$app, [string]$what) {
+    Write-Host "::group::FanControl files after the $what run"
+    Get-ChildItem $app -Recurse -Include *.txt, *.log, *.json -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '\\runtimes\\' -and $_.Name -notmatch '\.(deps|runtimeconfig)\.json$' } |
+        ForEach-Object { Write-Host "----- $($_.FullName)"; Get-Content $_.FullName -Tail 80 -ErrorAction SilentlyContinue }
+    Write-Host '::endgroup::'
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $bmp = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+        [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+        $png = Join-Path $WorkDir "screen-$FanControl-$what.png"
+        $bmp.Save($png)
+        Write-Host "Screenshot: $png"
+    } catch { Write-Host "No screenshot: $($_.Exception.Message)" }
+}
+
+function Invoke-LiveSmokeTest([string]$mode) {
+    dotnet (Join-Path $run 'SmokeTest.dll') $endpoint --expect-mode $mode | Out-Host
+    return -not $LASTEXITCODE
+}
+
+# A fresh copy as a user unpacks it, with only the plugin DLL in Plugins (its FanControl references come from FanControl).
+$app = Join-Path $WorkDir "app-$FanControl"
+Remove-Item $app -Recurse -Force -ErrorAction SilentlyContinue
+Copy-Item $targetFc $app -Recurse
+New-Item -ItemType Directory -Force (Join-Path $app 'Plugins') | Out-Null
+Copy-Item (Join-Path $build 'FanControl.MCP.dll') (Join-Path $app 'Plugins')
+Set-Content (Join-Path $app 'Plugins\FanControl.MCP.json') "{ `"port`": $port, `"checkForUpdates`": false }"
+$failed = @()
+
+# Desktop app
+Write-Host "Starting FanControl V$FanControl (desktop app)"
+$proc = Start-Process (Join-Path $app 'FanControl.exe') -ArgumentList '--minimized' -PassThru
+$ok = (Wait-Engine 'desktop') -and (Invoke-LiveSmokeTest 'desktop')
+if (-not $ok) { Show-Diagnostics $app 'desktop'; $failed += 'desktop app' }
+Start-Process (Join-Path $app 'FanControl.exe') -ArgumentList '--exit' -Wait -ErrorAction SilentlyContinue
+if (-not $proc.WaitForExit(30000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+Get-Process FanControl -ErrorAction SilentlyContinue | Stop-Process -Force
+
+# Windows service, registered the way FanControl's own "run as a service" does it
+$serviceExe = Join-Path $app 'FanControl.Service.exe'
+if (-not (Test-Path $serviceExe)) {
+    Write-Host "SKIP  Windows service: FanControl V$FanControl has none (before V268)"
+} else {
+    Write-Host "Starting FanControl V$FanControl (Windows service)"
+    sc.exe create $serviceName binPath= "`"$serviceExe`"" start= demand obj= LocalSystem | Out-Host
+    sc.exe start $serviceName | Out-Host
+    $ok = (Wait-Engine 'service') -and (Invoke-LiveSmokeTest 'service')
+    if (-not $ok) { sc.exe query $serviceName | Out-Host; Show-Diagnostics $app 'service'; $failed += 'Windows service' }
+    sc.exe stop $serviceName | Out-Host
+    Start-Sleep -Seconds 5
+    Get-Process FanControl.Service -ErrorAction SilentlyContinue | Stop-Process -Force
+    sc.exe delete $serviceName | Out-Host
+}
+
+if ($failed) { throw "Live test failed on FanControl V${FanControl}: $($failed -join ', ')." }
+Write-Host "Live test passed: the real FanControl V$FanControl loaded the plugin and it found the engine."
