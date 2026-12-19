@@ -97,6 +97,8 @@ and the plugin changes nothing. Then:
 | [How it works](docs/how-it-works.md) | official API vs. FanControl internals, engine access, MCP server, limitations |
 | [Development](docs/development.md) | build, smoke tests, logging scripts, source layout |
 | [Research](docs/research/README.md) | background notes with sources and confidence levels |
+| [Glossary](docs/glossary.md) | terms used in code, docs, issues and PRs |
+| [Contributing](CONTRIBUTING.md) | what issues and pull requests need |
 
 ## Contributing
 

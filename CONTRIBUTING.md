@@ -42,7 +42,7 @@ Rules that save us the most time:
   longer than one screen, cut it, and put long logs in a collapsed `<details>` block.
 - **Reproduce it once more yourself** before posting. Say whether it happens every time or only sometimes.
 - **Feature requests** describe the problem you have and why the current tools do not solve it, before proposing a solution.
-  Say whether it needs FanControl internals (see [What uses which API](README.md#what-uses-which-api)); those are expensive to
+  Say whether it needs FanControl internals (see [What uses which API](docs/how-it-works.md#what-uses-which-api)); those are expensive to
   maintain across FanControl updates.
 
 ## Pull requests
@@ -58,20 +58,29 @@ Requirements:
   comes with a test in `tests/SmokeTest`; a fix comes with a test that failed before it.
 - **Tested against a real FanControl** for anything that touches the engine, tools or the HTTP server: name the FanControl version
   and mode, and paste the output of the SmokeTest run against `http://127.0.0.1:48620/mcp` (with `--write` if it changes writes).
-  See [Development](README.md#development). "Should work" or "tested by the AI" is not testing.
+  See [Development](docs/development.md). "Should work" or "tested by the AI" is not testing.
 - **Safety is not negotiable.** No change may make it easier to stop or slow fans by accident or from outside: keep the loopback
   bind, `Origin` check, token, read-only mode, minimum floor, temperature guard, restore points and "nothing is saved until
   `save_config`". A PR that weakens any of these needs an explicit discussion in its issue first.
 - **Changes to the built-in guide** (`src/FanControl.MCP/Guides/`) or wizard thresholds need sources (datasheets, manufacturer
   docs, measurements with numbers). Add them to `docs/research/`. Model knowledge without a source is not a source.
-- **Docs move with the code**: update the README (tools, settings, compatibility table) in the same PR.
+- **Docs move with the code**: update the README (compatibility table) and `docs/` (tools in `docs/tools.md`, settings in `docs/configuration.md`, wizard in `docs/setup-wizard.md` …) in the same PR.
 - **Code you understand.** Be ready to explain any line. Match the existing style; do not add comments that only restate the code,
   and remove generated scaffolding, dead code and TODOs.
 
-PR description, in this order and nothing else:
+PR description: use [the template](.github/pull_request_template.md), which GitHub pre-fills. Its shape follows Matt Pocock's
+[`pr` skill](https://github.com/mattpocock/skills/tree/main/skills/engineering/pr); an assistant with that skill writes it on its
+own, any other assistant gets it from [AGENTS.md](AGENTS.md). The shape is a strong recommendation, not a hard rule, but every PR
+answers all four points:
 
-1. **Why**: the problem, with a link to the issue (`Fixes #123`).
-2. **What**: the change in a few sentences, plus anything a reviewer could easily miss (behaviour changes, edge cases, risks).
-3. **Tested**: exact commands and versions, and the results. Screenshots or tool output for visible changes.
+1. **Summary**: start here, no preamble. Link the issue (`Fixes #123`) and show the change as the smallest view that makes it
+   clear (a diff sketch, call tree, file tree, pseudocode or Mermaid diagram), with a few sentences around it.
+2. **Evidence**: a before and an after. The exact SmokeTest command, FanControl version and mode, and its output; a tool response
+   or screenshot for visible changes. "Tests pass" alone is a claim, not evidence.
+3. **Merge Danger**: the **door** (two-way: cheap to roll back; one-way: hard to undo) and the **blast radius** in one word.
+   One-way doors in this repo: anything that changes what is written to the user's FanControl config; the format of files the
+   plugin reads back (profile, restore points, settings, measurement CSV); changed setting defaults; removed or renamed tools,
+   arguments or result fields (assistants and prompts rely on them); anything touching the safety list above. Docs, analyzer
+   wording and new optional arguments are usually two-way.
 4. **AI use**: which assistant and model was used, and for what (code, tests, text). This is not held against you; it tells the
    reviewer where to look harder.
