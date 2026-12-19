@@ -142,7 +142,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -679,6 +679,98 @@ void SaveConfigTests()
     {
         Directory.Delete(dir, recursive: true);
     }
+}
+
+// Curve style (stepped/smooth), run-on and listening-test thresholds (issue #4, finding 5).
+void CurveStyleTests()
+{
+    JsonObject Merge(JsonObject target, JsonNode? patch) => FanControl.MCP.Wizard.SystemProfile.MergePatch(target, patch).AsObject();
+    // Thresholds from ratings: barely up to 45, acceptable up to 60, loud from 75.
+    var th = FanControl.MCP.Wizard.ListeningTest.Thresholds([(30, "barely_audible"), (45, "barely_audible"), (60, "acceptable"), (75, "loud"), (90, "loud")]);
+    Check("listening: thresholds", th["barelyAudible"]?.GetValue<double>() == 45 && th["acceptable"]?.GetValue<double>() == 60 && th["loud"]?.GetValue<double>() == 75, th.ToJsonString());
+    var th2 = FanControl.MCP.Wizard.ListeningTest.Thresholds([(40, "acceptable"), (30, "barely_audible"), (50, "barely_audible")]);
+    Check("listening: barely stops at first louder rating, no loud", th2["barelyAudible"]?.GetValue<double>() == 30 && th2["acceptable"]?.GetValue<double>() == 50 && th2["loud"] is null, th2.ToJsonString());
+    var th3 = FanControl.MCP.Wizard.ListeningTest.Thresholds([(30, "loud")]);
+    Check("listening: loud at first step", th3["loud"]?.GetValue<double>() == 30 && th3["acceptable"] is null, th3.ToJsonString());
+
+    // Speed plan: never below stop + 5, pumps ≥ 60 %, warm component fans never below their current curve output.
+    var sp = FanControl.MCP.Wizard.ListeningTest.PlanSpeeds(null, 28, "front", false, 0);
+    Check("listening: speeds above stop + 5", sp.SequenceEqual([33, 45, 60, 75, 90]), string.Join(",", sp));
+    var pump = FanControl.MCP.Wizard.ListeningTest.PlanSpeeds(null, 20, "pump", false, 0);
+    Check("listening: pump never below 60 %", pump.Min() == 60, string.Join(",", pump));
+    var hotCpu = FanControl.MCP.Wizard.ListeningTest.PlanSpeeds(null, 20, "cpu_cooler", true, 52);
+    Check("listening: warm CPU fan not below current curve", hotCpu.Min() == 52, string.Join(",", hotCpu));
+    var coolCpu = FanControl.MCP.Wizard.ListeningTest.PlanSpeeds(null, 20, "cpu_cooler", false, 52);
+    Check("listening: cool CPU fan may go lower", coolCpu.Min() == 30, string.Join(",", coolCpu));
+    var warmCase = FanControl.MCP.Wizard.ListeningTest.PlanSpeeds(null, 20, "front", true, 52);
+    Check("listening: case fans ignore component warmth", warmCase.Min() == 30, string.Join(",", warmCase));
+
+    // Steps(): plateaus, same end points, monotonic.
+    var stepped = FanControl.MCP.Wizard.CurveStyle.Steps([(50, 30), (60, 40), (70, 60), (84, 100)]);
+    Check("stepped: plateaus with jumps at midpoints", stepped.SequenceEqual([(50.0, 30.0), (55, 30), (56, 40), (65, 40), (66, 60), (77, 60), (78, 100), (84, 100)]), string.Join(" ", stepped));
+
+    // Planner with the options, on a small synthetic system (Ryzen 7000 + RTX: N 85/80, F 92/84).
+    var temps = JsonNode.Parse("""
+        [{"id":"/amdcpu/0/temperature/2","name":"Core (Tctl/Tdie)","origin":"AMD Ryzen 5 9600X","value":60},
+         {"id":"NVApiWrapper/0-TU106-A/sensor/0","name":"GPU","origin":"NVIDIA GeForce RTX 2070","value":50}]
+        """)!.AsArray();
+    var fans = JsonNode.Parse("""[{"id":"/lpc/nct6799d/fan/0","name":"Fan #1","value":900},{"id":"/lpc/nct6799d/fan/1","name":"Fan #2","value":800}]""")!.AsArray();
+    var controls = JsonNode.Parse("""
+        [{"id":"/lpc/nct6799d/control/0","name":"Front","originalName":"Fan #1","origin":"Board","pairedFanSensorId":"/lpc/nct6799d/fan/0","start":20,"stop":15,"enabled":true},
+         {"id":"/lpc/nct6799d/control/1","name":"CPU","originalName":"Fan #2","origin":"Board","pairedFanSensorId":"/lpc/nct6799d/fan/1","start":20,"stop":15,"enabled":true},
+         {"id":"NVApiWrapper/0-TU106-A/control/0","name":"Control 1 - NVIDIA GeForce RTX 2070","originalName":"Control 1","origin":"NVIDIA GeForce RTX 2070","start":30,"stop":30,"enabled":true}]
+        """)!.AsArray();
+    var detection = FanControl.MCP.Wizard.HardwareDetector.Detect(temps, fans, controls, [], []);
+    var profile = JsonNode.Parse("""
+        {"goal":{"primary":"quiet_no_perf_loss"},"environment":{"ambientC":22},"cpu":{"cooler":{"type":"air"}},
+         "fans":[{"controlId":"/lpc/nct6799d/control/0","position":"front","direction":"intake"},
+                 {"controlId":"/lpc/nct6799d/control/1","position":"cpu_cooler","direction":"internal"},
+                 {"controlId":"NVApiWrapper/0-TU106-A/control/0","position":"gpu","direction":"internal"}]}
+        """)!.AsObject();
+    List<(double T, double P)> Pts(JsonObject plan, string curve) => plan["actions"]!.AsArray().OfType<JsonObject>().First(a => a["name"]?.ToString() == curve)["points"]!.AsArray()
+        .Select(p => (p![0]!.GetValue<double>(), p[1]!.GetValue<double>())).ToList();
+    JsonObject Curve(JsonObject plan, string curve) => plan["actions"]!.AsArray().OfType<JsonObject>().First(a => a["name"]?.ToString() == curve);
+    bool Monotonic(List<(double T, double P)> p) => p.Zip(p.Skip(1)).All(z => z.First.T < z.Second.T && z.First.P <= z.Second.P);
+
+    var smooth = FanControl.MCP.Wizard.BaselinePlanner.Plan(profile, detection);
+    var smoothCpu = Pts(smooth, "MCP CPU");
+
+    var steppedProfile = Merge(profile, JsonNode.Parse("""{"goal":{"curveStyle":"stepped","runOn":"long"}}"""));
+    var sPlan = FanControl.MCP.Wizard.BaselinePlanner.Plan(steppedProfile, detection);
+    var sCpu = Pts(sPlan, "MCP CPU");
+    var sCpuCurve = Curve(sPlan, "MCP CPU");
+    Check("plan stepped: more points, same end points, monotonic", sCpu.Count > smoothCpu.Count && sCpu[0] == smoothCpu[0] && sCpu[^1] == smoothCpu[^1] && Monotonic(sCpu), string.Join(" ", sCpu));
+    Check("plan stepped: plateaus (equal speed on consecutive points)", sCpu.Zip(sCpu.Skip(1)).Count(z => z.First.P == z.Second.P) >= 3, string.Join(" ", sCpu));
+    Check("plan stepped + long run-on: hysteresis ≤2 up / 8 down, 30 s down",
+        sCpuCurve["hysteresis_up"]!.GetValue<double>() <= 2 && sCpuCurve["hysteresis_down"]!.GetValue<double>() == 8 && sCpuCurve["response_time_down"]!.GetValue<int>() == 30,
+        sCpuCurve.ToJsonString());
+    Check("plan stepped: GPU still 100 % by 84 °C", Pts(sPlan, "MCP GPU")[^1] == (84, 100));
+    Check("plan stepped: summary mentions plateaus", sPlan["summary"]!.AsArray().Any(x => x!.ToString().Contains("Stepped curves")));
+    var medium = FanControl.MCP.Wizard.BaselinePlanner.Plan(Merge(profile, JsonNode.Parse("""{"goal":{"runOn":"medium"}}""")), detection);
+    Check("plan smooth + medium run-on: 15 s down, points unchanged", Curve(medium, "MCP CPU")["response_time_down"]!.GetValue<int>() == 15 && Pts(medium, "MCP CPU").SequenceEqual(smoothCpu));
+
+    // Listening caps: CPU fan acceptable up to 45 %, barely audible up to 35 %.
+    var noisy = Merge(profile, JsonNode.Parse("""{"fans":[{"controlId":"/lpc/nct6799d/control/1","noise":{"barelyAudible":35,"acceptable":45,"loud":60}}]}"""));
+    var cPlan = FanControl.MCP.Wizard.BaselinePlanner.Plan(noisy, detection);
+    var cCpu = Pts(cPlan, "MCP CPU");
+    var n = detection["cpu"]!["limits"]!["noLossBelow"]!.GetValue<double>();
+    Check("plan capped: ≤ 45 % below the no-loss temperature", cCpu.Where(p => p.T <= n).All(p => p.P <= 45) && cCpu.Any(p => p.T <= n && smoothCpu.Any(s => s.T == p.T && s.P > 45)), string.Join(" ", cCpu));
+    Check("plan capped: ≤ 35 % in the light-load range", cCpu.Where(p => p.T <= n - 15).All(p => p.P <= 35), string.Join(" ", cCpu));
+    Check("plan capped: still 100 % at the limit, monotonic", cCpu[^1] == smoothCpu[^1] && Monotonic(cCpu), string.Join(" ", cCpu));
+    Check("plan capped: other curves untouched", Pts(cPlan, "MCP Case").SequenceEqual(Pts(smooth, "MCP Case")));
+    Check("plan capped: summary names the limit", cPlan["summary"]!.AsArray().Any(x => x!.ToString().Contains("listening test")));
+    var tooLoud = FanControl.MCP.Wizard.BaselinePlanner.Plan(Merge(profile,
+        JsonNode.Parse("""{"fans":[{"controlId":"/lpc/nct6799d/control/1","noise":{"acceptable":10}}]}""")), detection);
+    var floorCpu = Pts(tooLoud, "MCP CPU");
+    Check("plan capped: never below the curve floor, warns", floorCpu[0].P == smoothCpu[0].P && tooLoud["warnings"]!.AsArray().Any(w => w!.ToString().Contains("acceptable")), string.Join(" ", floorCpu));
+
+    // German texts of the new options.
+    var de = FanControl.MCP.Wizard.BaselinePlanner.Plan(Merge(noisy, JsonNode.Parse("""{"goal":{"curveStyle":"stepped","runOn":"long"}}""")), detection, null, "de");
+    Check("plan stepped/capped German", de["summary"]!.AsArray().Any(x => x!.ToString().Contains("Stufenkurven")) && de["summary"]!.AsArray().Any(x => x!.ToString().Contains("Hörtest")));
+    var deState = FanControl.MCP.Wizard.SetupWizard.State(profile, detection, "de");
+    var goalQs = deState["steps"]![0]!["questions"]!.AsArray().Select(q => q!["id"]!.ToString()).ToList();
+    Check("wizard: curve style + run-on questions", goalQs.Contains("goal.curveStyle") && goalQs.Contains("goal.runOn")
+        && deState["steps"]![0]!["questions"]!.AsArray().First(q => q!["id"]!.ToString() == "goal.curveStyle")!["prompt"]!.ToString() == "Welchen Kurvenstil bevorzugst du?");
 }
 
 sealed record Keyed(string Key);

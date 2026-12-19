@@ -13,6 +13,8 @@ internal sealed class WizardContext(SystemProfile profile, MeasurementRecorder r
     public SystemProfile Profile { get; } = profile;
     public MeasurementRecorder Recorder { get; } = recorder;
     public Dictionary<string, JsonObject> Plans { get; } = new(StringComparer.Ordinal);
+    /// <summary>The running listening test (chat mode), if any.</summary>
+    public ListeningTest.Session? Listening { get; set; }
 }
 
 /// <summary>MCP tools for the guided setup, hardware detection, restore points and load measurements.</summary>
@@ -145,6 +147,29 @@ internal static class WizardTools
                 return PlanExecutor.Apply(Engine(), plan, min => min < settings.MinimumManualPercent && min > 0
                     ? $"minimum {min} % is below the configured safety floor of {settings.MinimumManualPercent} %." : null);
             }, Destructive: true, Idempotent: false);
+
+        yield return new McpTool("listening_test", "Listening test",
+            "Guided listening test for one fan output: creates a restore point, steps the control through a few speeds (default 30/45/60/75/90 %, " +
+            "never below the fan's stop value + 5 %, pumps never below 60 %, CPU/GPU/pump/radiator fans never below their current curve while the component is warm) " +
+            "and asks the user per step whether it is barely audible, acceptable or loud (stops at the first 'loud'). Restores the previous settings at the end and " +
+            "saves the thresholds to the profile (fans[].noise); propose_baseline_config then caps the curves' quiet range with them and still reaches 100 % at the limit. " +
+            "With forms (MCP elicitation) one call runs the whole test; otherwise start returns a question: ask it in chat and send the answer with action=answer.",
+            Schema.Object(LanguageArg(),
+                ("action", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("start", "answer", "cancel"), ["description"] = "start (default), answer (chat mode) or cancel (restores right away)." }, false),
+                ("control_id", Schema.String("Control id or name to test (action=start)."), false),
+                ("speeds", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 100 }, ["description"] = "Speeds in % to test (default 30, 45, 60, 75, 90); raised to the safe minimum." }, false),
+                ("rating", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(ListeningTest.Barely, ListeningTest.Acceptable, ListeningTest.Loud), ["description"] = "The user's rating of the current step (action=answer)." }, false),
+                ("settle_seconds", Schema.Integer("Seconds to let the fan reach the speed before asking (default 5).", 1, 30), false)),
+            ReadOnly: false,
+            a =>
+            {
+                RequireWrite();
+                var lang = Lang(a);
+                var speeds = (a["speeds"] as JsonArray)?.Select(n => n is JsonValue v && v.TryGetValue<int>(out var i) ? i : throw new ToolException("'speeds' must contain integers.")).ToList();
+                var e = Engine();
+                return ListeningTest.Run(ctx, e, Detect(e), Arg.OptString(a, "action") ?? "start", Arg.OptString(a, "control_id"), speeds,
+                    Arg.OptString(a, "rating"), Arg.OptIntOrNull(a, "settle_seconds") ?? 5, lang);
+            }, Idempotent: false);
 
         yield return new McpTool("create_mix_sensor", "Create mix sensor",
             "Creates a FanControl 'mix' custom sensor combining several temperatures (Max, Min, Average, Sum, Subtract), e.g. Max(CPU avg, GPU avg) as case-fan source " +

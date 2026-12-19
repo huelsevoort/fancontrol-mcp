@@ -84,6 +84,14 @@ public static class Loc
         ["Nothing specific"] = "Nichts Bestimmtes",
         ["Anything else about your goal? (e.g. 'max quiet while gaming with headphones off')"] =
             "Noch etwas zu deinem Ziel? (z. B. „beim Spielen ohne Kopfhörer möglichst leise“)",
+        ["Which curve style do you prefer?"] = "Welchen Kurvenstil bevorzugst du?",
+        ["Smooth"] = "Gleitend", ["Speed follows the temperature continuously"] = "Die Drehzahl folgt der Temperatur stufenlos",
+        ["Stepped plateaus"] = "Stufen mit Plateaus",
+        ["Fans hold a few fixed speeds for minutes; the least audible changes"] = "Die Lüfter halten wenige feste Drehzahlen minutenlang; die wenigsten hörbaren Wechsel",
+        ["How long should fans keep running after the load drops (run-on)?"] = "Wie lange sollen die Lüfter nach Lastende nachlaufen?",
+        ["Short"] = "Kurz", ["A few seconds: quiet again quickly"] = "Wenige Sekunden: schnell wieder leise",
+        ["Medium"] = "Mittel", ["About 15 seconds"] = "Etwa 15 Sekunden",
+        ["Long"] = "Lang", ["About 30 seconds: fewest speed changes"] = "Etwa 30 Sekunden: die wenigsten Drehzahlwechsel",
 
         // ------------------------------------------------------------ step: usage
         ["Usage & room"] = "Nutzung & Raum",

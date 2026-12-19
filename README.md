@@ -91,7 +91,7 @@ The wizard collects what an assistant needs to judge a fan setup:
 
 | Step | Asks for | Why it matters |
 |---|---|---|
-| Goal | quietest without performance loss · balanced · maximum cooling · silent first · steady speeds; noise sensitivity; what bothers you | where curves end, how warm parts may run |
+| Goal | quietest without performance loss · balanced · maximum cooling · silent first · steady speeds; noise sensitivity; what bothers you; curve style (smooth or stepped plateaus); run-on after load (short/medium/long) | where curves end, how warm parts may run, how often fans change speed |
 | Usage & room | workloads, typical games/apps, room and summer temperature, where the PC stands | idle floors, seasonal headroom |
 | Case | model, size, front panel (mesh/solid/glass), dust filters | how much air fans can actually move |
 | Fans & airflow | per fan output: position, direction, size, model, fans per header (pre-filled from names and RPM) | which temperature should drive which fan, pressure balance, empty headers |
@@ -132,6 +132,16 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
   hot liquid, missing sources, forgotten manual overrides, missing calibration, unused curves.
 - **Research** with sources and confidence levels: [docs/research](docs/research/README.md).
 
+**Listening test** (optional, per fan): `listening_test` takes a restore point, steps one fan output through a few speeds (default 30/45/60/75/90 %)
+and asks at each step whether it is *barely audible*, *acceptable* or *loud* (a form where the client supports elicitation, otherwise a question in chat).
+It never goes below the fan's stop value + 5 % (pumps: 60 %), never sets CPU/GPU/pump/radiator fans below their current curve while the component is warm,
+stops at the first "loud" and restores the previous settings at the end (also on cancel or after 10 minutes without an answer). The thresholds are saved
+as `fans[].noise` in the profile; the planner then keeps each curve at or below *acceptable* below the component's no-loss temperature (*barely audible*
+in the light-load range) and still reaches 100 % at the limit.
+
+**Stepped curves**: with curve style *stepped* the planner turns every curve into plateaus (hold a speed, jump halfway to the next point) with ≤ 2 °C
+hysteresis up and 5/6/8 °C down for short/medium/long run-on; run-on also sets the response time down (goal default / ≥ 15 s / ≥ 30 s).
+
 ## Tools
 
 | Area | Tools |
@@ -139,7 +149,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Read | `get_status`, `get_snapshot`, `list_temperatures`, `list_fans`, `list_controls`, `list_fan_curves`, `list_configs`, `list_hardware_sensors`, `detect_hardware` |
 | Control | `set_fan_speed`, `set_fan_automatic`, `set_control_enabled`, `set_hidden`, `set_virtual_sensor` |
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
-| Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
+| Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config`, `listening_test` |
 | Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `analyze_fan_setup` |
 | Configs | `load_config`, `save_config` |
 | Knowledge | `get_fan_curve_guide` |

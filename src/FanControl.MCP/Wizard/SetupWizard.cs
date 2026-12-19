@@ -44,6 +44,12 @@ internal static class SetupWizard
                 Q("goal.annoyances", "Which fan behaviour bothers you most?", "multi",
                     [Opt("ramping", "Speeding up and down", ""), Opt("idle_noise", "Noise at idle / desktop", ""), Opt("load_noise", "Loud under load (gaming, rendering)", ""),
                      Opt("hum", "Humming / beating between fans", ""), Opt("whine", "Motor whine or clicking at low speed", ""), Opt("none", "Nothing specific", "")]),
+                Q("goal.curveStyle", "Which curve style do you prefer?", "choice",
+                    [Opt("smooth", "Smooth", "Speed follows the temperature continuously"),
+                     Opt("stepped", "Stepped plateaus", "Fans hold a few fixed speeds for minutes; the least audible changes")]),
+                Q("goal.runOn", "How long should fans keep running after the load drops (run-on)?", "choice",
+                    [Opt("short", "Short", "A few seconds: quiet again quickly"), Opt("medium", "Medium", "About 15 seconds"),
+                     Opt("long", "Long", "About 30 seconds: fewest speed changes")]),
                 Q("goal.notes", "Anything else about your goal? (e.g. 'max quiet while gaming with headphones off')", "text", [])),
 
             Step("usage", "Usage & room", "Typical load pattern and room temperature set idle floors and summer headroom.", profile,
@@ -111,6 +117,7 @@ internal static class SetupWizard
                 "offer the options, show detected/prefilled values for confirmation and skip what the user does not know. " +
                 "After each step call save_system_profile with the answers as a JSON patch using the question ids as paths " +
                 "(e.g. {\"goal\":{\"primary\":\"quiet_no_perf_loss\"}}; fans as an array of objects keyed by controlId). " +
+                "After the fans step, offer a listening test (listening_test) for the fans the user hears most; its noise limits cap the curves' quiet range. " +
                 "When all required answers are present, call propose_baseline_config, explain the plan, and apply it only after the user agrees. " +
                 "Then validate under real load with start_measurement (guarded) before suggesting save_config.",
             ["complete"] = next is null,
