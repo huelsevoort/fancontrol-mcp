@@ -8,6 +8,8 @@ using FanControl.Plugins;
 
 var remote = args.FirstOrDefault(a => a.StartsWith("http", StringComparison.OrdinalIgnoreCase));
 var write = args.Contains("--write");
+// A machine without fan or temperature hardware (the start test on a CI runner): hardware checks only need a valid answer.
+var noHardware = args.Contains("--no-hardware");
 var token = args.SkipWhile(a => a != "--token").Skip(1).FirstOrDefault();
 var failures = 0;
 
@@ -170,11 +172,13 @@ try
     if (remote is not null)
     {
         var detect = await Call("detect_hardware");
-        Check("detect_hardware", detect?["structuredContent"]?["cpu"]?["name"] is not null, detect?["structuredContent"]?["cpu"]?["name"]?.ToString() ?? "");
+        Check("detect_hardware", noHardware ? detect?["structuredContent"]?["cpu"] is JsonObject : detect?["structuredContent"]?["cpu"]?["name"] is not null,
+            detect?["structuredContent"]?["cpu"]?["name"]?.ToString() ?? "");
         var wizard = await Call("setup_wizard");
         Check("setup_wizard has 7 steps", wizard?["structuredContent"]?["steps"]?.AsArray().Count == 7);
         var plan = await Call("propose_baseline_config", new JsonObject { ["goal"] = "quiet_no_perf_loss" });
-        Check("propose_baseline_config", plan?["structuredContent"]?["actions"]?.AsArray().Count > 0 && plan?["structuredContent"]?["planId"] is not null);
+        Check("propose_baseline_config", (noHardware ? plan?["structuredContent"]?["actions"] is JsonArray : plan?["structuredContent"]?["actions"]?.AsArray().Count > 0)
+            && plan?["structuredContent"]?["planId"] is not null);
         var hw = await Call("list_hardware_sensors");
         Check("list_hardware_sensors", hw?["isError"]?.GetValue<bool>() == false);
     }

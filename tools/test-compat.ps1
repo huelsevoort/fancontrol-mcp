@@ -160,7 +160,7 @@ Copy-Item $build $startRun -Recurse
 Copy-Item (Join-Path $targetFc '*.dll') $startRun -Force
 
 function Invoke-StartedSmokeTest([string]$mode) {
-    dotnet (Join-Path $startRun 'SmokeTest.dll') $endpoint --expect-mode $mode | Out-Host
+    dotnet (Join-Path $startRun 'SmokeTest.dll') $endpoint --expect-mode $mode --no-hardware | Out-Host
     return -not $LASTEXITCODE
 }
 
@@ -182,16 +182,22 @@ function Install-PawnIo {
 }
 Install-PawnIo
 
-# A fresh copy as a user unpacks it, with only the plugin DLL in Plugins (its FanControl references come from FanControl).
-$app = Join-Path $WorkDir "app-$FanControl"
-Remove-Item $app -Recurse -Force -ErrorAction SilentlyContinue
-Copy-Item $targetFc $app -Recurse
-New-Item -ItemType Directory -Force (Join-Path $app 'Plugins') | Out-Null
-Copy-Item (Join-Path $build 'FanControl.MCP.dll') (Join-Path $app 'Plugins')
-Set-Content (Join-Path $app 'Plugins\FanControl.MCP.json') "{ `"port`": $port, `"checkForUpdates`": false }"
+# Each mode starts from a fresh copy as a user unpacks it, with only the plugin DLL in Plugins (its FanControl references
+# come from FanControl).
+function New-FanControlCopy([string]$mode) {
+    $app = Join-Path $WorkDir "app-$FanControl-$mode"
+    Remove-Item $app -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item $targetFc $app -Recurse
+    New-Item -ItemType Directory -Force (Join-Path $app 'Plugins') | Out-Null
+    Copy-Item (Join-Path $build 'FanControl.MCP.dll') (Join-Path $app 'Plugins')
+    Set-Content (Join-Path $app 'Plugins\FanControl.MCP.json') "{ `"port`": $port, `"checkForUpdates`": false }"
+    return $app
+}
 $failed = @()
 
 # Desktop app
+$app = New-FanControlCopy 'desktop'
+$shipped = Get-ChildItem $app -Filter *.json -File | ForEach-Object Name
 Write-Host "Starting FanControl V$FanControl (desktop app)"
 $proc = Start-Process (Join-Path $app 'FanControl.exe') -ArgumentList '--minimized' -PassThru
 $ok = (Wait-Engine 'desktop') -and (Invoke-StartedSmokeTest 'desktop')
@@ -199,12 +205,15 @@ if (-not $ok) { Show-Diagnostics $app 'desktop'; $failed += 'desktop app' }
 Start-Process (Join-Path $app 'FanControl.exe') -ArgumentList '--exit' -Wait -ErrorAction SilentlyContinue
 if (-not $proc.WaitForExit(30000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
 Get-Process FanControl -ErrorAction SilentlyContinue | Stop-Process -Force
+$moved = $shipped | Where-Object { -not (Test-Path (Join-Path $app $_)) }
+if ($moved) { Write-Host "Note: FanControl V$FanControl's desktop app removed these files from its folder: $($moved -join ', ')" }
 
 # Windows service, registered the way FanControl's own "run as a service" does it
-$serviceExe = Join-Path $app 'FanControl.Service.exe'
-if (-not (Test-Path $serviceExe)) {
+if (-not (Test-Path (Join-Path $targetFc 'FanControl.Service.exe'))) {
     Write-Host "SKIP  Windows service: FanControl V$FanControl has none (before V268)"
 } else {
+    $app = New-FanControlCopy 'service'
+    $serviceExe = Join-Path $app 'FanControl.Service.exe'
     Write-Host "Starting FanControl V$FanControl (Windows service)"
     sc.exe create $serviceName binPath= "`"$serviceExe`"" start= demand obj= LocalSystem | Out-Host
     sc.exe start $serviceName | Out-Host
