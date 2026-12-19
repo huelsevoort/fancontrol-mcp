@@ -142,7 +142,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); MeasurementFileTests(); HiddenPickTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -531,6 +531,69 @@ void MeasurementKeyTests()
 
     var named = FanControl.MCP.Wizard.MeasurementRecorder.Named([("a", "Temperature"), ("b", "Temperature"), ("c", "DIMM #1")]);
     Check("measurement: duplicate names get their id", named[1].Name == "Temperature (b)" && named[0].Name == "Temperature" && named[2].Name == "DIMM #1");
+}
+
+// Every measurement is written to a CSV file and can be summarised from it after a restart; short loaded phases get a heat-soak hint.
+void MeasurementFileTests()
+{
+    var dir = Path.Combine(Path.GetTempPath(), "fancontrol-mcp-smoketest-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var t0 = new DateTime(2026, 12, 19, 20, 0, 0);
+        var file = FanControl.MCP.Wizard.MeasurementFile.Create(dir, ["cpu_temp_c", "cpu_load_pct", "rpm Front, \"top\""], t0);
+        void Add(int from, int to, string phase, double load)
+        {
+            for (var s = from; s < to; s += 5)
+            {
+                var v = new Dictionary<string, double> { ["cpu_temp_c"] = 60 + s / 100.0, ["cpu_load_pct"] = load, ["rpm Front, \"top\""] = 900 };
+                if (s == from + 5) v.Remove("cpu_temp_c"); // a missing value stays an empty cell
+                file.Append(t0.AddSeconds(s), phase, v, s == from ? "thermal" : null);
+            }
+        }
+        Add(0, 300, "A baseline", 90);        // 5 min under load: too short
+        Add(300, 1000, "B, quieter", 90);     // ~11.6 min: heat-soaked
+        Add(1000, 1100, "C idle", 3);         // short but idle: no hint
+        file.Dispose();
+        Check("measurement file: path in folder", file.Path.StartsWith(dir) && Path.GetFileName(file.Path) == "measurement-20261219-200000.csv", file.Path);
+        var lines = File.ReadAllLines(file.Path);
+        Check("measurement file: header with quoted metric", lines[0] == "time,phase,gpu_limit_reason,cpu_temp_c,cpu_load_pct,\"rpm Front, \"\"top\"\"\"", lines[0]);
+        Check("measurement file: one row per sample", lines.Length == 1 + 220, lines.Length.ToString());
+
+        var rows = FanControl.MCP.Wizard.MeasurementFile.Read(file.Path);
+        Check("measurement file: read back", rows.Count == 220 && rows[60].Phase == "B, quieter" && rows[0].GpuThrottle == "thermal" && rows[1].GpuThrottle is null
+                                            && rows[0].Values["rpm Front, \"top\""] == 900 && !rows[1].Values.ContainsKey("cpu_temp_c") && rows[2].Values["cpu_temp_c"] == 60.1);
+
+        var recorder = new FanControl.MCP.Wizard.MeasurementRecorder(() => null, _ => { }, dir);
+        var sum = recorder.Summary(0, "latest");
+        var phases = sum["phases"]!.AsArray();
+        Check("measurement file: summary from file", sum["file"]?.ToString() == file.Path && phases.Count == 3
+                                                    && phases[1]!["metrics"]!["cpu_load_pct"]!["avg"]!.GetValue<double>() == 90, sum.ToJsonString());
+        Check("measurement file: heat-soak hint only for short loaded phase",
+            phases[0]!["hint"]?.ToString().Contains("heat-soak") == true && phases[1]!["hint"] is null && phases[2]!["hint"] is null && sum["hints"]!.AsArray().Count == 1,
+            sum["hints"]?.ToJsonString() ?? "");
+        Check("measurement file: by name", recorder.Summary(0, "measurement-20261219-200000.csv")["phases"]!.AsArray().Count == 3);
+        bool Missing(string f) { try { recorder.Summary(0, f); return false; } catch (FanControl.MCP.Mcp.ToolException e) { return e.Message.Contains("not found"); } }
+        Check("measurement file: unknown and outside files refused", Missing("nope.csv") && Missing(@"..\..\Windows\win.ini"));
+        var empty = recorder.Summary(45);
+        Check("measurement file: empty recorder lists saved files", empty["savedFiles"]?.AsArray().Count == 1 && empty["phases"]!.AsArray().Count == 0, empty.ToJsonString());
+
+        var samples = rows.Take(30).Select(r => new FanControl.MCP.Wizard.MeasurementRecorder.Sample(r.Time, r.Phase, r.Values, r.GpuThrottle)).ToList();
+        var live = FanControl.MCP.Wizard.MeasurementRecorder.Summarize(samples, 0, "A baseline");
+        Check("measurement file: running phase hint says 'so far'", live["hints"]![0]!.ToString().Contains("so far"));
+
+        var pruneDir = Path.Combine(dir, "prune");
+        Directory.CreateDirectory(pruneDir);
+        for (var i = 0; i < 23; i++) File.WriteAllText(Path.Combine(pruneDir, $"measurement-20261201-{i:000000}.csv"), "time,phase");
+        File.WriteAllText(Path.Combine(pruneDir, "other.csv"), "");
+        FanControl.MCP.Wizard.MeasurementFile.Prune(pruneDir, FanControl.MCP.Wizard.MeasurementFile.Keep);
+        var left = FanControl.MCP.Wizard.MeasurementFile.List(pruneDir);
+        Check("measurement file: newest 20 kept, others untouched", left.Count == 20 && left[0].Name == "measurement-20261201-000022.csv"
+                                                                   && !File.Exists(Path.Combine(pruneDir, "measurement-20261201-000002.csv")) && File.Exists(Path.Combine(pruneDir, "other.csv")));
+    }
+    finally
+    {
+        try { Directory.Delete(dir, true); } catch { }
+    }
 }
 
 // set_hidden finds items by id first, else by a unique name; a control and its fan sensor often share a name.

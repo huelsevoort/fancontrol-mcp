@@ -201,11 +201,15 @@ internal static class WizardTools
             "Starts recording temperatures, fan RPM, control %, CPU/GPU load, clocks and power every few seconds while the user runs a real workload (game, render). " +
             "Label phases with mark_phase when you change settings (A/B test), read results with get_measurement_summary. " +
             "With guard=true (default) a restore point is created and automatically restored if CPU or GPU reach their alarm temperature. " +
-            "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'.",
+            "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'. " +
+            "Every sample is also written to a CSV file (one row per sample, one column per metric, a phase column) in %ProgramData%\\FanControl.MCP\\measurements; " +
+            "the result's 'file' is its path, the newest 20 files are kept, and get_measurement_summary(file) reads one back after a restart. " +
+            "Give each phase at least 10 minutes of the same load: the case needs ~10–15 min to heat-soak, shorter phases read too cool. " +
+            "For logging without the plugin (several hours, any time), the plugin repository has tools/fan-logger.ps1.",
             Schema.Object(
                 ("phase", Schema.String("Label of the first phase, e.g. 'A baseline'."), false),
                 ("interval_seconds", Schema.Integer("Sampling interval (default 5).", 2, 60), false),
-                ("max_minutes", Schema.Integer("Stops automatically after this (default 60).", 1, 180), false),
+                ("max_minutes", Schema.Integer("Stops automatically after this (default 60); the CSV file keeps what was recorded.", 1, 180), false),
                 ("guard", Schema.Boolean("Auto-restore when a limit is reached (default true)."), false),
                 ("cpu_max", Schema.Number("Guard CPU limit in °C (default: detected alarm temperature)."), false),
                 ("gpu_max", Schema.Number("Guard GPU limit in °C (default: detected alarm temperature)."), false),
@@ -223,13 +227,17 @@ internal static class WizardTools
             Schema.Object(("phase", Schema.String("Label, e.g. 'B GPU curve +3 °C'."), true)),
             ReadOnly: false, a => ctx.Recorder.MarkPhase(Arg.String(a, "phase")), Idempotent: false);
 
-        yield return new McpTool("stop_measurement", "Stop measurement", "Stops recording (results stay available).",
+        yield return new McpTool("stop_measurement", "Stop measurement", "Stops recording (results stay available, in memory and in the CSV file).",
             Schema.Object(), ReadOnly: false, _ => ctx.Recorder.Stop());
 
         yield return new McpTool("get_measurement_summary", "Measurement results",
-            "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running.",
-            Schema.Object(("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false)),
-            ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45));
+            "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running. " +
+            "'hints' flags phases shorter than 10 minutes under load (not heat-soaked yet). " +
+            "With 'file' it summarises a saved measurement CSV instead, e.g. after max_minutes ran out or FanControl restarted; without samples in memory the newest saved files are listed.",
+            Schema.Object(
+                ("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false),
+                ("file", Schema.String("A saved measurement: 'latest' or a file name like 'measurement-20261219-201500.csv' from the measurements folder."), false)),
+            ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45, Arg.OptString(a, "file")));
     }
 
     private static List<string>? SensorList(JsonObject a)

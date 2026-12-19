@@ -146,6 +146,20 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.
 
+### Measurements
+
+`start_measurement` records every few seconds until `stop_measurement` or `max_minutes` (default 60, at most 180). Every sample is
+also appended to a CSV file, one row per sample with `time`, `phase`, `gpu_limit_reason` and one column per metric (`cpu_temp_c`,
+`gpu_clock_mhz`, `temp <sensor>`, `rpm <fan>`, `pct <control>` …), so nothing is lost when the measurement stops or FanControl restarts:
+
+- Folder: `%ProgramData%\FanControl.MCP\measurements` (readable by every user, also when FanControl runs as the SYSTEM service);
+  `%LocalAppData%\FanControl.MCP\measurements` if ProgramData is not writable. The newest 20 files are kept.
+- `start_measurement` and `get_measurement_summary` return the path as `file`; `get_measurement_summary` with `file: "latest"` or a
+  file name summarises a saved measurement after a restart.
+- `hints` flags phases shorter than 10 minutes under load: a case needs ~10–15 minutes to heat-soak, so short phases read too cool.
+
+For logging without an MCP client, see `tools/fan-logger.ps1` below.
+
 ### Virtual sensors
 
 `MCP Virtual 1`–`4` appear as temperature sources in FanControl. Use them in your own curves (e.g. a Mix (Max) with a "boost" curve)
