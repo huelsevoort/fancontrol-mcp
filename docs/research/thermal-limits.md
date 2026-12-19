@@ -27,6 +27,7 @@ the point where the assistant should warn the user that cooling is insufficient 
 | Component class (sensor) | No measurable perf loss below | Small, gradual loss band | 100 % fan by | Alarm at | Conf. |
 |---|---|---|---|---|---|
 | Ryzen 7000/9000 non-X3D (Tctl/Tdie) | ~70 °C (loss <1-2 %) | 70-95 °C, ~0.5-1 %/5 °C | 90 °C (quiet) / 80 °C (perf) | sustained 95 °C **and** clocks well below rated, or >95 °C | M |
+| Ryzen 8000 (8600G/8700G/8500G, Zen 4 APU) | ~70 °C (as Ryzen 7000) | 70-95 °C | 90 °C | 95 °C (Tjmax per AMD spec) | H (limit) / M (curve) |
 | Ryzen 9000 X3D (9800X3D, 9950X3D) | ~70 °C | 70-95 °C | 85-90 °C | 95 °C sustained | M |
 | Ryzen 7000 X3D (7800X3D, 7950X3D) | ~70 °C | 70-89 °C | 80-85 °C | 89 °C (limit) | H (limit) / M (curve) |
 | Ryzen 5000 (5800X/5900X/5950X 90 °C; 5600X 95 °C) | ~65-70 °C | 70-90 °C | 85 °C | 90 °C (95 for 5600X) | H (limit) / M |
@@ -39,6 +40,7 @@ the point where the assistant should warn the user that cooling is insufficient 
 | AMD Radeon RX 6000/7000/9000 (edge temp) | edge <~80 °C | — | edge 80 °C | edge >90 °C | M |
 | AMD Radeon junction/hotspot | <~100 °C | throttle at 110 °C | (vendor fan curve targets ~85-95 °C junction) | 105 °C sustained; 110 °C = throttling | H (110 °C spec) |
 | AMD Radeon memory (GDDR6) | <90 °C | — | 95 °C | 100 °C | L |
+| Intel Arc A/B series (GPU core) | unknown: Intel publishes no throttle temperature | — | 85 °C (conservative) | 90 °C (conservative) | L |
 | NVMe PCIe 3/4 (Composite) | <70 °C | throttle ~80-85 °C (WCTEMP) | 70 °C (case fan input only if logged) | 80 °C | M |
 | NVMe PCIe 5 (e.g. Crucial T700) | <70 °C | throttle 81 °C, shutdown 90 °C | 70-75 °C | 80 °C | M |
 | Chipset (X670E/B650/X870E, Z790) | <70 °C | no documented throttle | not a primary input | 85 °C (90+ = airflow problem) | L |
