@@ -11,7 +11,7 @@ internal static class PlanExecutor
     /// raised to it, so the fan still gets its curve (before, the whole assignment was refused).</param>
     public static JsonObject Apply(EngineBridge bridge, JsonObject plan, int safetyFloor = 0)
     {
-        var restorePoint = bridge.CreateRestorePoint($"before baseline '{plan["goal"]}'");
+        var restorePoint = bridge.CreateRestorePoint($"before baseline '{plan["goal"]}'", automatic: true);
         var refs = new Dictionary<string, string>(StringComparer.Ordinal);
         var log = new JsonArray();
         var errors = new JsonArray();
