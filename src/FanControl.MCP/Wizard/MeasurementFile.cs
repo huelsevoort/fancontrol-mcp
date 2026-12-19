@@ -63,11 +63,11 @@ internal sealed class MeasurementFile : IDisposable
     /// <paramref name="preferred"/> (the folder next to the plugin) if it can be written and is no reparse point, else
     /// %LocalAppData%\FanControl.MCP\measurements; null when neither works (the measurement then runs in memory only).
     /// </summary>
-    public static string? ResolveDirectory(string? preferred)
+    public static string? ResolveDirectory(string? preferred, string? fallback = null)
     {
         var candidates = new List<string>();
         if (!string.IsNullOrWhiteSpace(preferred)) candidates.Add(preferred);
-        candidates.Add(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FanControl.MCP", "measurements"));
+        candidates.Add(fallback ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FanControl.MCP", "measurements"));
         foreach (var dir in candidates)
         {
             try

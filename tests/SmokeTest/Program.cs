@@ -602,10 +602,11 @@ void MeasurementFileTests()
         mk!.WaitForExit();
         if (Directory.Exists(junction))
         {
-            var resolved = FanControl.MCP.Wizard.MeasurementFile.ResolveDirectory(junction);
+            var fallback = Path.Combine(dir, "fallback");
+            var resolved = FanControl.MCP.Wizard.MeasurementFile.ResolveDirectory(junction, fallback);
             bool refused;
             try { FanControl.MCP.Wizard.MeasurementFile.Create(junction, ["x"], t0).Dispose(); refused = false; } catch (IOException) { refused = true; }
-            Check("measurement file: junction refused", resolved != junction && refused && Directory.GetFiles(target).Length == 0, resolved ?? "null");
+            Check("measurement file: junction refused, fallback used", resolved == fallback && refused && Directory.GetFiles(target).Length == 0, resolved ?? "null");
             Directory.Delete(junction);
         }
         else Check("measurement file: junction refused (mklink unavailable, skipped)", true);
