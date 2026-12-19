@@ -6,14 +6,17 @@ namespace FanControl.MCP.Wizard;
 /// <summary>
 /// One measurement written continuously to a CSV file (one row per sample, one column per metric), so the data
 /// survives the auto-stop after max_minutes and a FanControl restart.
-/// Folder: %ProgramData%\FanControl.MCP\measurements. FanControl usually runs elevated or as the SYSTEM service; files
-/// it creates there inherit read access for all users, so the user can open them. Falls back to
-/// %LocalAppData%\FanControl.MCP\measurements when ProgramData is not writable. Only the newest <see cref="Keep"/> files are kept.
+/// Folder: <see cref="FolderName"/> next to the plugin (FanControl's Plugins folder: SYSTEM, Administrators and
+/// TrustedInstaller may write, Users may only read). Not %ProgramData%: there every user may create folders and files,
+/// so a user could redirect the SYSTEM service's writes and deletes with a junction or plant a fake "latest" file.
+/// Falls back to %LocalAppData%\FanControl.MCP\measurements of the account FanControl runs as when the plugin folder is
+/// not writable. Folders that are reparse points (junctions, symlinks) are refused. Only the newest <see cref="Keep"/> files are kept.
 /// </summary>
 internal sealed class MeasurementFile : IDisposable
 {
     public const int Keep = 20;
     public const string Prefix = "measurement-";
+    public const string FolderName = "FanControl.MCP.measurements";
     private static readonly string[] Fixed = ["time", "phase", "gpu_limit_reason"];
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -34,18 +37,19 @@ internal sealed class MeasurementFile : IDisposable
     public static MeasurementFile Create(string directory, IReadOnlyList<string> columns, DateTime started)
     {
         Directory.CreateDirectory(directory);
+        if (IsReparsePoint(directory)) throw new IOException($"{directory} is a junction or symbolic link; refusing to write there.");
         var path = System.IO.Path.Combine(directory, $"{Prefix}{started:yyyyMMdd-HHmmss}.csv");
         for (var i = 2; File.Exists(path); i++) path = System.IO.Path.Combine(directory, $"{Prefix}{started:yyyyMMdd-HHmmss}-{i}.csv");
         var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
         var writer = new StreamWriter(stream, new UTF8Encoding(true)) { AutoFlush = true };
-        writer.WriteLine(Line(Fixed.Concat(columns)));
+        writer.WriteLine(Line(Fixed.Concat(columns).Select(Text)));
         Prune(directory, Keep, path);
         return new MeasurementFile(path, columns, writer);
     }
 
     public void Append(DateTime time, string phase, IReadOnlyDictionary<string, double> values, string? gpuLimitReason)
     {
-        var cells = new List<string> { time.ToString("yyyy-MM-dd HH:mm:ss", Inv), phase, gpuLimitReason ?? "" };
+        var cells = new List<string> { time.ToString("yyyy-MM-dd HH:mm:ss", Inv), Text(phase), Text(gpuLimitReason ?? "") };
         cells.AddRange(_columns.Select(c => values.TryGetValue(c, out var v) ? Math.Round(v, 2).ToString(Inv) : ""));
         lock (_lock) _writer?.WriteLine(Line(cells));
     }
@@ -55,15 +59,21 @@ internal sealed class MeasurementFile : IDisposable
         lock (_lock) { _writer?.Dispose(); _writer = null; }
     }
 
-    /// <summary>%ProgramData%\FanControl.MCP\measurements if writable, else %LocalAppData%\FanControl.MCP\measurements.</summary>
-    public static string ResolveDirectory()
+    /// <summary>
+    /// <paramref name="preferred"/> (the folder next to the plugin) if it can be written and is no reparse point, else
+    /// %LocalAppData%\FanControl.MCP\measurements; null when neither works (the measurement then runs in memory only).
+    /// </summary>
+    public static string? ResolveDirectory(string? preferred)
     {
-        foreach (var root in new[] { Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.LocalApplicationData })
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(preferred)) candidates.Add(preferred);
+        candidates.Add(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FanControl.MCP", "measurements"));
+        foreach (var dir in candidates)
         {
             try
             {
-                var dir = System.IO.Path.Combine(Environment.GetFolderPath(root), "FanControl.MCP", "measurements");
                 Directory.CreateDirectory(dir);
+                if (IsReparsePoint(dir)) continue;
                 var probe = System.IO.Path.Combine(dir, $".probe-{Environment.ProcessId}");
                 File.WriteAllText(probe, "");
                 File.Delete(probe);
@@ -71,13 +81,18 @@ internal sealed class MeasurementFile : IDisposable
             }
             catch { /* try the next one */ }
         }
-        return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FanControl.MCP", "measurements");
+        return null;
     }
 
+    internal static bool IsReparsePoint(string path) =>
+        (new DirectoryInfo(path).Attributes & FileAttributes.ReparsePoint) != 0;
+
     /// <summary>Saved measurement files, newest first.</summary>
-    public static List<FileInfo> List(string directory) =>
-        Directory.Exists(directory)
-            ? new DirectoryInfo(directory).GetFiles(Prefix + "*.csv").OrderByDescending(f => f.Name, StringComparer.Ordinal).ToList()
+    public static List<FileInfo> List(string? directory) =>
+        directory is not null && Directory.Exists(directory) && !IsReparsePoint(directory)
+            ? new DirectoryInfo(directory).GetFiles(Prefix + "*.csv")
+                .Where(f => (f.Attributes & FileAttributes.ReparsePoint) == 0)
+                .OrderByDescending(f => f.Name, StringComparer.Ordinal).ToList()
             : [];
 
     /// <summary>Deletes all but the newest <paramref name="keep"/> files (never <paramref name="except"/>).</summary>
@@ -91,13 +106,14 @@ internal sealed class MeasurementFile : IDisposable
     }
 
     /// <summary>Resolves "latest", a file name or a full path to a file inside <paramref name="directory"/>.</summary>
-    public static string Find(string directory, string file)
+    public static string Find(string? directory, string file)
     {
+        if (directory is null) throw new Mcp.ToolException("No measurement folder is available (neither the plugin folder nor LocalAppData is writable).");
         if (string.Equals(file.Trim(), "latest", StringComparison.OrdinalIgnoreCase))
             return List(directory).FirstOrDefault()?.FullName ?? throw new Mcp.ToolException($"No saved measurement in {directory}.");
         var name = System.IO.Path.GetFileName(file.Trim());
         var path = System.IO.Path.Combine(directory, name);
-        if (name.Length == 0 || !File.Exists(path))
+        if (name.Length == 0 || !File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
         {
             var saved = List(directory).Take(5).Select(f => f.Name).ToList();
             throw new Mcp.ToolException($"Measurement file '{file}' not found in {directory}." +
@@ -126,10 +142,22 @@ internal sealed class MeasurementFile : IDisposable
             for (var i = 0; i < header.Count && i < cells.Count; i++)
                 if (i != ti && i != pi && i != gi && double.TryParse(cells[i], NumberStyles.Float, Inv, out var v)) values[header[i]] = v;
             var gpu = gi >= 0 && gi < cells.Count && cells[gi].Length > 0 ? cells[gi] : null;
-            rows.Add((time, cells[pi], values, gpu));
+            rows.Add((time, Untext(cells[pi]), values, gpu is null ? null : Untext(gpu)));
         }
         return rows;
     }
+
+    /// <summary>
+    /// A text cell: line breaks and other control characters become spaces (a row stays one line), and a leading
+    /// = + - @ gets an apostrophe so spreadsheet programs do not run it as a formula (CSV injection via phase labels).
+    /// </summary>
+    internal static string Text(string s)
+    {
+        var clean = new string(s.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+        return clean.Length > 0 && "=+-@".Contains(clean[0]) ? "'" + clean : clean;
+    }
+
+    private static string Untext(string s) => s.Length > 1 && s[0] == '\'' && "=+-@".Contains(s[1]) ? s[1..] : s;
 
     internal static string Line(IEnumerable<string> cells) => string.Join(",", cells.Select(Quote));
 

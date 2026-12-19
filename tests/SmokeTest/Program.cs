@@ -581,6 +581,35 @@ void MeasurementFileTests()
         var live = FanControl.MCP.Wizard.MeasurementRecorder.Summarize(samples, 0, "A baseline");
         Check("measurement file: running phase hint says 'so far'", live["hints"]![0]!.ToString().Contains("so far"));
 
+        // Text cells: no formula execution in spreadsheets, no line breaks inside a row; both round-trip.
+        var injDir = Path.Combine(dir, "inj");
+        var inj = FanControl.MCP.Wizard.MeasurementFile.Create(injDir, ["cpu_temp_c"], t0);
+        inj.Append(t0, "=HYPERLINK(\"http://x\")", new Dictionary<string, double> { ["cpu_temp_c"] = -5 }, "@x");
+        inj.Append(t0.AddSeconds(5), "B\r\nnext", new Dictionary<string, double> { ["cpu_temp_c"] = 50 }, null);
+        inj.Dispose();
+        var injLines = File.ReadAllLines(inj.Path);
+        var injRows = FanControl.MCP.Wizard.MeasurementFile.Read(inj.Path);
+        Check("measurement file: formula cells escaped, numbers untouched", injLines.Length == 3 && injLines[1].Contains(",\"'=HYPERLINK(") && injLines[1].Contains(",'@x,-5"), string.Join(" | ", injLines));
+        Check("measurement file: text cells round-trip", injRows.Count == 2 && injRows[0].Phase == "=HYPERLINK(\"http://x\")" && injRows[0].GpuThrottle == "@x" && injRows[1].Phase == "B  next");
+
+        // Folder choice: the preferred folder when writable, never a junction.
+        var preferred = Path.Combine(dir, "plugin", FanControl.MCP.Wizard.MeasurementFile.FolderName);
+        Check("measurement file: preferred folder used", FanControl.MCP.Wizard.MeasurementFile.ResolveDirectory(preferred) == preferred);
+        var target = Path.Combine(dir, "target");
+        var junction = Path.Combine(dir, "junction");
+        Directory.CreateDirectory(target);
+        var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{target}\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+        mk!.WaitForExit();
+        if (Directory.Exists(junction))
+        {
+            var resolved = FanControl.MCP.Wizard.MeasurementFile.ResolveDirectory(junction);
+            bool refused;
+            try { FanControl.MCP.Wizard.MeasurementFile.Create(junction, ["x"], t0).Dispose(); refused = false; } catch (IOException) { refused = true; }
+            Check("measurement file: junction refused", resolved != junction && refused && Directory.GetFiles(target).Length == 0, resolved ?? "null");
+            Directory.Delete(junction);
+        }
+        else Check("measurement file: junction refused (mklink unavailable, skipped)", true);
+
         var pruneDir = Path.Combine(dir, "prune");
         Directory.CreateDirectory(pruneDir);
         for (var i = 0; i < 23; i++) File.WriteAllText(Path.Combine(pruneDir, $"measurement-20261201-{i:000000}.csv"), "time,phase");

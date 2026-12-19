@@ -201,7 +201,7 @@ internal static class WizardTools
             "Label phases with mark_phase when you change settings (A/B test), read results with get_measurement_summary. " +
             "With guard=true (default) a restore point is created and automatically restored if CPU or GPU reach their alarm temperature. " +
             "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'. " +
-            "Every sample is also written to a CSV file (one row per sample, one column per metric, a phase column) in %ProgramData%\\FanControl.MCP\\measurements; " +
+            "Every sample is also written to a CSV file (one row per sample, one column per metric, a phase column) in FanControl's Plugins\\FanControl.MCP.measurements folder; " +
             "the result's 'file' is its path, the newest 20 files are kept, and get_measurement_summary(file) reads one back after a restart. " +
             "Give each phase at least 10 minutes of the same load: the case needs ~10–15 min to heat-soak, shorter phases read too cool. " +
             "For logging without the plugin (several hours, any time), the plugin repository has tools/fan-logger.ps1.",

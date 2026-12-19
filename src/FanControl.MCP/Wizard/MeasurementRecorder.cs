@@ -59,7 +59,7 @@ internal sealed class MeasurementRecorder : IDisposable
     public bool Running { get { lock (_lock) return _timer is not null; } }
 
     /// <summary>Folder of the measurement CSV files (resolved on first use).</summary>
-    public string MeasurementDirectory => _directory ??= _directoryOverride ?? MeasurementFile.ResolveDirectory();
+    public string? MeasurementDirectory => _directory ??= MeasurementFile.ResolveDirectory(_directoryOverride);
 
     public JsonObject Start(string phase, int intervalSeconds, int maxMinutes, double? cpuMax, double? gpuMax, bool guard,
         IReadOnlyList<string>? temperatureSensors = null)
@@ -99,7 +99,7 @@ internal sealed class MeasurementRecorder : IDisposable
         var started = DateTime.Now;
         MeasurementFile? file = null;
         string? fileError = null;
-        try { file = MeasurementFile.Create(MeasurementDirectory, Columns(keys, bridge), started); }
+        try { file = MeasurementFile.Create(MeasurementDirectory ?? throw new IOException("no writable measurement folder"), Columns(keys, bridge), started); }
         catch (Exception e) { fileError = e.Message; _log($"Could not create measurement file in {MeasurementDirectory}: {e.Message}"); }
 
         lock (_lock)
@@ -112,7 +112,7 @@ internal sealed class MeasurementRecorder : IDisposable
             _events.Clear();
             _keys = keys;
             _guard = g;
-            _phase = string.IsNullOrWhiteSpace(phase) ? "A" : phase.Trim();
+            _phase = string.IsNullOrWhiteSpace(phase) ? "A" : Label(phase);
             _started = started;
             _endsAt = _started.AddMinutes(maxMinutes);
             _timer = new Timer(_ => Tick(), null, TimeSpan.Zero, TimeSpan.FromSeconds(intervalSeconds));
@@ -124,7 +124,7 @@ internal sealed class MeasurementRecorder : IDisposable
     public JsonObject MarkPhase(string phase)
     {
         if (!Running) throw new ToolException("No measurement is running. Call start_measurement first.");
-        lock (_lock) _phase = string.IsNullOrWhiteSpace(phase) ? $"phase {DateTime.Now:HHmmss}" : phase.Trim();
+        lock (_lock) _phase = string.IsNullOrWhiteSpace(phase) ? $"phase {DateTime.Now:HHmmss}" : Label(phase);
         AddEvent("phase", _phase);
         return Status();
     }
@@ -484,6 +484,9 @@ internal sealed class MeasurementRecorder : IDisposable
         "gpu_clock_mhz" => 6, "gpu_load_pct" => 7, "gpu_power_w" => 8,
         _ => key.StartsWith("temp ", StringComparison.Ordinal) ? 9 : key.StartsWith("rpm", StringComparison.Ordinal) ? 10 : 20,
     };
+
+    /// <summary>A phase label on one line (it is also a CSV cell).</summary>
+    private static string Label(string phase) => new string(phase.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
 
     private static double? Num(JsonNode? n) => n is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
 }
