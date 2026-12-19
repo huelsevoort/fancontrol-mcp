@@ -32,18 +32,16 @@ A PR needs the `ci` check green before it can merge into `main`. Run `tools/test
 
 ## Agent skills
 
-Set up for [Matt Pocock's skills](https://github.com/mattpocock/skills): `grill-with-docs` before a larger change, `to-spec`
-and `to-tickets` to publish the plan, `pr` for the PR body.
+Matt Pocock's skills, checked in under `.agents/skills/` and `.claude/skills/`; see [docs/development.md](docs/development.md#agent-skills).
 
 ### Issue tracker
 
-GitHub Issues in this repo, through `gh`. See `docs/agents/issue-tracker.md`.
+GitHub Issues in `huelsevoort/fancontrol-mcp`, via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-The five default labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See
-`docs/agents/triage-labels.md`.
+The five default roles, each label named after its role. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Single context: `docs/glossary.md` and `docs/adr/`. See `docs/agents/domain.md`.
+Single-context: glossary in `docs/glossary.md`, ADRs in `docs/adr/`. See `docs/agents/domain.md`.

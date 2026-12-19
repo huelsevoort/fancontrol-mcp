@@ -1,21 +1,35 @@
-# Domain docs
+## Domain Docs
 
-How the engineering skills read this repo's domain documentation. Single context: one glossary, one ADR folder.
+How the engineering skills should consume this repo's domain documentation when exploring the codebase. Single-context: the
+whole plugin is one bounded context.
 
-## Before exploring, read these
+### Before exploring, read these
 
-- **[docs/glossary.md](../glossary.md)**: the domain language. This repo keeps it under `docs/`, not as `GLOSSARY.md` at
-  the root; skills that look for `GLOSSARY.md` use this file instead.
-- **`docs/adr/`**: decisions, once there are any. Read the ones that touch the area you work in.
+- **[`docs/glossary.md`](../glossary.md)**: this repo's glossary. It takes the role the skills call `GLOSSARY.md`; there is no
+  root `GLOSSARY.md`, so write new terms here, in its tables (FanControl terms, plugin terms, pull-request terms).
+- **`docs/adr/`**: read ADRs that touch the area you're about to work in.
 
-If `docs/adr/` does not exist, proceed silently. `/domain-modeling` (reached through `/grill-with-docs`) creates ADRs when a
-decision is actually made.
+If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
 
-## Use the glossary's vocabulary
+### File structure
 
-Name domain concepts in issue titles, proposals, test names and PRs with the glossary's terms, not synonyms. A concept that
-is missing either is not this project's language (reconsider) or is a gap: add it to the glossary in the same PR.
+```
+/
+├── docs/
+│   ├── glossary.md
+│   └── adr/
+│       └── 0001-<decision>.md
+└── src/FanControl.MCP/
+```
 
-## Flag ADR conflicts
+### Use the glossary's vocabulary
 
-If your output contradicts an ADR, say so explicitly instead of overriding it silently.
+When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `docs/glossary.md`. Don't drift to synonyms the glossary explicitly avoids.
+
+If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+
+### Flag ADR conflicts
+
+If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+
+> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
