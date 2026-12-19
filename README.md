@@ -369,6 +369,12 @@ docs/research/            research notes with sources
 tests/SmokeTest/          end-to-end and unit-style tests
 ```
 
+## Contributing
+
+Issues and pull requests are welcome, AI-assisted ones included. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it lists what a
+bug report must contain and what a PR needs (tests, a run against a real FanControl, no weakened safety checks). Reports and PRs
+that do not meet it are closed.
+
 ## Safety
 
 Anyone who can reach the endpoint can slow down or stop fans. The server therefore binds to `127.0.0.1`, rejects foreign browser
