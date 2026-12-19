@@ -784,7 +784,7 @@ internal sealed class EngineBridge
                 .Concat(_engine.FanCurves.Cast<object>().Select(o => (Kind: "curve", Obj: o)))
                 .ToList());
         var keyed = items.Select(i => (i.Kind, Id: i.Kind == "curve" ? (i.Obj as IFanCurveId)?.Name ?? "" : (i.Obj as ISensorId)?.Identifier ?? "",
-            Names: i.Kind == "curve" ? [(i.Obj as IFanCurveId)?.Name ?? ""] : new[] { DisplayName(i.Obj), (i.Obj as ISensorSource)?.Name ?? "" })).ToList();
+            Names: i.Kind == "curve" ? [(i.Obj as IFanCurveId)?.Name ?? ""] : new[] { DisplayName(i.Obj) ?? "", (i.Obj as ISensorSource)?.Name ?? "" })).ToList();
         var index = PickItem(keyed.Select(k => (k.Kind, k.Id, (IReadOnlyList<string>)k.Names)).ToList(), reference, kind);
         var (itemKind, target) = items[index];
 
@@ -1013,7 +1013,7 @@ internal sealed class EngineBridge
 
     /// <summary>V289+: how the pairing is chosen (UseDefault, Custom, None); null on older FanControl versions.</summary>
     private static string? PairedFanSensorMode(IControlConfig config) =>
-        GetProperty(GetProperty(config, "PairedFanSensor"), "Mode")?.ToString();
+        GetProperty(config, "PairedFanSensor") is { } paired ? GetProperty(paired, "Mode")?.ToString() : null;
 
     /// <summary>Generic dump of public scalar config properties (fan curve points, sources, hysteresis...).</summary>
     private static JsonObject ConfigToJson(object config)
