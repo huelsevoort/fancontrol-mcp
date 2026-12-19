@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Smoke test for the MCP endpoint. See README.md ("Testen") for usage.
+    Smoke test for the MCP endpoint. See docs/development.md for usage.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
