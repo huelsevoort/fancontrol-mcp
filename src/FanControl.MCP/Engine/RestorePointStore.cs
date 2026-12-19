@@ -82,19 +82,33 @@ internal sealed class RestorePointStore
 
     /// <summary>FanControl's converters for every interface-typed property a config holds (as its service registers
     /// them in V289), for when its settings cannot be read (e.g. the offline engine in the tests).</summary>
-    public static JsonSerializerSettings FallbackSettings() => new()
+    public static JsonSerializerSettings FallbackSettings()
     {
-        Formatting = Formatting.Indented,
-        Converters =
+        var settings = new JsonSerializerSettings
         {
-            new G17DoubleConverter(), new G9FloatConverter(), new CalibrationPointJsonConverter(),
-            new InterfaceDeserializationMap<SerializableFanCurve, IFanCurveId>(),
-            new InterfaceDeserializationMap<SerializablePairedFanSensorConfig, IPairedFanSensorConfig>(),
-            new InterfaceDeserializationMap<SerializableSensorId, ISensorId>(),
-            new InterfaceDeserializationMap<SerializableHysteresisConfig, IHysteresisConfig>(),
-            new InterfaceDeserializationMap<SerializableResponseTimeConfig, IResponseTimeConfig>(),
-        },
-    };
+            Formatting = Formatting.Indented,
+            Converters =
+            {
+                new G17DoubleConverter(), new G9FloatConverter(), new CalibrationPointJsonConverter(),
+                new InterfaceDeserializationMap<SerializableFanCurve, IFanCurveId>(),
+                new InterfaceDeserializationMap<SerializableSensorId, ISensorId>(),
+                new InterfaceDeserializationMap<SerializableHysteresisConfig, IHysteresisConfig>(),
+                new InterfaceDeserializationMap<SerializableResponseTimeConfig, IResponseTimeConfig>(),
+            },
+        };
+        // V289 made the paired fan sensor its own type; looked up by name so the plugin also builds against older versions.
+        if (MapIfPresent("SerializablePairedFanSensorConfig", "IPairedFanSensorConfig") is { } paired) settings.Converters.Insert(4, paired);
+        return settings;
+    }
+
+    private static JsonConverter? MapIfPresent(string concrete, string contract)
+    {
+        var types = typeof(ISensorId).Assembly.GetTypes();
+        var c = types.FirstOrDefault(t => t.Name == concrete);
+        var i = types.FirstOrDefault(t => t.Name == contract && t.IsInterface);
+        return c is null || i is null ? null
+            : (JsonConverter?)Activator.CreateInstance(typeof(InterfaceDeserializationMap<,>).MakeGenericType(c, i));
+    }
 
     // ------------------------------------------------------------------ eviction
 

@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
@@ -148,7 +148,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); ListeningSafetyTests(); TestSeriesTests(); SensorClassifierTests(); HwInfoTests(); MeasurementFileTests(); UpdateCheckerTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); ListeningSafetyTests(); TestSeriesTests(); SensorClassifierTests(); HwInfoTests(); MeasurementFileTests(); UpdateCheckerTests(); VersionTolerantReadTests(); }
     if (remote is null)
     {
         // Without HWiNFO the tool answers with a clear error instead of failing the session; with HWiNFO it lists readings.
@@ -900,6 +900,20 @@ void MeasurementFileTests()
 
 // set_hidden finds items by id first, else by a unique name; a control and its fan sensor often share a name.
 // Update check: GitHub's latest release compared with the running version, announced once per version, never throws.
+// Members newer FanControl versions add (IControl.InAvoidMode, IApplicationState.ConfigFolder) are read by name.
+void VersionTolerantReadTests()
+{
+    Check("compat: property read on the class", FanControl.MCP.Engine.EngineBridge.InterfaceProperty(new PublicMember(), "InAvoidMode") is true);
+    Check("compat: explicit interface property read", FanControl.MCP.Engine.EngineBridge.InterfaceProperty(new ExplicitMember(), "ConfigFolder") as string == @"C:\cfg");
+    Check("compat: missing property is null", FanControl.MCP.Engine.EngineBridge.InterfaceProperty(new PublicMember(), "ConfigFolder") is null);
+    var paired = FanControl.MCP.Engine.RestorePointStore.FallbackSettings().Converters.Any(c => c.GetType().GetGenericArguments().Any(t => t.Name == "IPairedFanSensorConfig"));
+    var hasPaired = typeof(FanControl.Serializable.Interfaces.ISensorId).Assembly.GetTypes().Any(t => t.Name == "IPairedFanSensorConfig");
+    Check("compat: too old FanControl named in the error", FanControlTools.VersionMismatch(new Version(257, 0, 0, 0), new Version(255, 0, 0, 0)) is { } m && m.Contains("V257") && m.Contains("V255"));
+    Check("compat: same or newer FanControl is no mismatch", FanControlTools.VersionMismatch(new Version(257, 0, 0, 0), new Version(289, 0, 0, 0)) is null);
+    Check("compat: loaded FanControl version found", FanControlTools.LoadedFanControlVersion() is { Major: >= 257 }, $"{FanControlTools.LoadedFanControlVersion()}");
+    Check("compat: paired fan sensor converter exactly when FanControl has the type", paired == hasPaired, $"converter {paired}, type {hasPaired}");
+}
+
 void UpdateCheckerTests()
 {
     static string Json(string tag) => new JsonObject { ["tag_name"] = tag, ["html_url"] = $"https://github.com/huelsevoort/fancontrol-mcp/releases/tag/{tag}", ["published_at"] = "2026-12-19T10:00:00Z" }.ToJsonString();
@@ -1028,8 +1042,17 @@ async Task BindRetryOn(int port)
 // save_config, left only __VERSION__ and FanControl, so FanControl lost its sensor settings (GPU library off, NVIDIA off)
 // and its window settings. FanControl's own ApplicationState is set up as its service sets it up: the engine registers
 // the "FanControl" section and nothing registers "Sensors" or "MainWindow", which belong to the desktop app.
+// ApplicationState.ChangeConfigFolder exists since V261; before, configs always live next to FanControl.
+bool ChangeConfigFolder(object state, string dir) =>
+    state.GetType().GetMethod("ChangeConfigFolder", [typeof(string)])?.Invoke(state, [dir]) is true;
+
 void SaveConfigTests()
 {
+    if (typeof(FanControl.Domain.ApplicationState).GetMethod("ChangeConfigFolder", [typeof(string)]) is null)
+    {
+        Console.WriteLine("SKIP  save_config tests: this FanControl cannot point its config folder elsewhere (before V261)");
+        return;
+    }
     var dir = Directory.CreateTempSubdirectory("fcmcp-save-").FullName;
     try
     {
@@ -1038,7 +1061,7 @@ void SaveConfigTests()
         var before = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
 
         var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
-        Check("save_config: config folder", state.ChangeConfigFolder(dir));
+        Check("save_config: config folder", ChangeConfigFolder(state, dir));
         var engine = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(path))["FanControl"]!;
         using var registration = state.RegisterToConfig("FanControl", () => engine);
         Check("save_config: config loads", state.Load("userConfig_final.json") && state.CurrentConfigFileName == "userConfig_final.json");
@@ -1068,7 +1091,7 @@ void SaveConfigTests()
     try
     {
         var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
-        Check("save_config (no file): config folder", state.ChangeConfigFolder(dir));
+        Check("save_config (no file): config folder", ChangeConfigFolder(state, dir));
         var engine = new Newtonsoft.Json.Linq.JObject { ["Controls"] = new Newtonsoft.Json.Linq.JArray(), ["FanCurves"] = new Newtonsoft.Json.Linq.JArray() };
         using var registration = state.RegisterToConfig("FanControl", () => engine);
         Check("save_config (no file): saved", FanControl.MCP.Engine.EngineBridge.SaveEngineSection(state));
@@ -1094,7 +1117,7 @@ void SaveConfigTests()
         var beforeJson = JsonNode.Parse(before)!.AsObject();
 
         var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
-        Check("save_config(name): config folder", state.ChangeConfigFolder(dir));
+        Check("save_config(name): config folder", ChangeConfigFolder(state, dir));
         var engine = Newtonsoft.Json.Linq.JObject.Parse(before)["FanControl"]!;
         using var registration = state.RegisterToConfig("FanControl", () => engine);
         Check("save_config(name): config loads", state.Load("userConfig_final.json"));
@@ -1595,3 +1618,7 @@ sealed class FakeListeningEngine : FanControl.MCP.Wizard.IListeningEngine
     public void SetEnabled(string controlId, bool enabled) => State[controlId] = (enabled, State[controlId].Manual, State[controlId].Pct);
     public string? CreateRestorePoint(string label) => "rp-test";
 }
+
+class PublicMember { public bool InAvoidMode => true; }
+interface IHasFolder { string ConfigFolder { get; } }
+class ExplicitMember : IHasFolder { string IHasFolder.ConfigFolder => @"C:\cfg"; }

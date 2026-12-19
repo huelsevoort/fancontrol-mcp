@@ -29,7 +29,7 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
   optionally any [HWiNFO](#hwinfo-optional) reading (power, effective clocks, voltages, SSD/RAM temperatures)
 - Every change is applied in memory first, with restore points; nothing is written to your config until you agree
 - Local only: binds to `127.0.0.1`, checks `Origin`, optional bearer token, optional read-only mode
-- Tested with FanControl **V289** (.NET 10) on Windows 11, desktop app and Windows service
+- Works with FanControl **V257 to V289** (.NET 10): V289 tested live on Windows 11 (desktop app and Windows service), every version since V257 tested automatically ([Compatibility](#compatibility))
 
 > [!WARNING]
 > **Unofficial integration.** FanControl's official plugin API can only *add* sensors. To read and change fans, curves and
@@ -40,7 +40,7 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
 
 ## Quick start
 
-Requirements: FanControl **V289 .NET 10 edition** (other versions: see [Compatibility](#compatibility)), [.NET 10 SDK](https://dotnet.microsoft.com/download) to build.
+Requirements: FanControl **V257 or newer, .NET 10 edition** (see [Compatibility](#compatibility)), [.NET 10 SDK](https://dotnet.microsoft.com/download) to build.
 
 > **.NET Framework edition is not supported.** FanControl is also distributed as a .NET Framework 4.8 build. It cannot load
 > this plugin, and the failed load aborts FanControl's whole sensor initialization (no fans, no temperatures). `install.ps1`
@@ -63,12 +63,23 @@ Then connect your AI client (below) and say *"Set up my fans"* or run the `setup
 
 ## Compatibility
 
-| FanControl | Plugin release | Notes |
+| FanControl (.NET 10) | Plugin release | How it was tested |
 |---|---|---|
-| V289 (.NET 10) | 1.2.0 | tested in desktop and service mode |
-| V285–V288 (.NET 10) | [1.1.0](https://github.com/huelsevoort/fancontrol-mcp/releases/tag/v1.1.0) | V289 changed an internal type the plugin reads |
-| newer than V289 | untested | may work; if not, see below |
+| V289 | 1.2.0 | live on a real PC, desktop app and Windows service, plus the automatic test |
+| V268–V288 | 1.2.0 | automatic test, all checks |
+| V261–V267 | 1.2.0 | automatic test, all checks; these versions have no Windows service mode yet |
+| V257–V260 | 1.2.0 | automatic test, except `save_config` (these versions cannot point their config folder at a test folder) |
+| V255 and older | none | FanControl's engine was organised differently; not supported |
+| newer than V289 | untested | usually works; if not, see below |
 | .NET Framework 4.8 edition | none | cannot load the plugin, see above |
+
+The automatic test runs the release DLL unchanged against the official ZIP of every listed version: it loads that version's
+FanControl engine and settings classes (no hardware, no window) and runs the full test suite on them, from reading sensors to
+changing curves, restore points and saved configs. Only V289 was also checked on real fans.
+
+The release DLL is built against FanControl V257 on purpose: .NET loads the FanControl version a plugin was built against or a
+newer one, never an older one. A DLL that `install.ps1` builds against your FanControl therefore stops working if you later go
+back to an older FanControl version; `get_status` then says which version it needs.
 
 **After a FanControl update**, ask your assistant for `get_status`. `engineAttached: true` means everything works.
 With `engineAttached: false`, `engineError` says why, and only the tools that use FanControl's internals fail (see
@@ -353,6 +364,11 @@ dotnet run --project tests/SmokeTest -- http://127.0.0.1:48620/mcp            # 
 dotnet run --project tests/SmokeTest -- http://127.0.0.1:48620/mcp --elicit   # + form (elicitation) round trip
 dotnet run --project tests/SmokeTest -- http://127.0.0.1:48620/mcp --write --control <controlId> --curve "<curve>"   # + reversible writes
 ```
+
+Release builds reference the oldest supported FanControl, so the DLL loads on every newer one (see [Compatibility](#compatibility)):
+unpack FanControl V257's .NET 10 ZIP from [FanControl.Releases](https://github.com/Rem0o/FanControl.Releases/releases/tag/V257) and build with
+`dotnet build src/FanControl.MCP -c Release -p:FanControlDir=<that folder>`. To check another FanControl version, point
+`FanControlDir` and the `FANCONTROL_DIR` environment variable of the SmokeTest at its unpacked ZIP.
 
 `tools/fan-logger.ps1` and `tools/summarize-log.ps1` log and summarise temperatures, fans, load and clocks to CSV outside of MCP.
 

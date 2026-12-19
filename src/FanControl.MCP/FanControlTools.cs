@@ -130,10 +130,41 @@ internal static class FanControlTools
         ("load_speed", Schema.Integer("Trigger: speed % under load (not below idle_speed).", 0, 100), false),
     ];
 
+    /// <summary>The FanControl.Library version this plugin was compiled against: the oldest FanControl it can use.</summary>
+    internal static Version? RequiredFanControlVersion() =>
+        typeof(FanControlTools).Assembly.GetReferencedAssemblies().FirstOrDefault(a => a.Name == "FanControl.Library")?.Version;
+
+    /// <summary>The FanControl.Library of this process (loaded, else the file next to FanControl), read without touching its types.</summary>
+    internal static Version? LoadedFanControlVersion()
+    {
+        if (AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "FanControl.Library") is { } loaded)
+            return loaded.GetName().Version;
+        try { return System.Reflection.AssemblyName.GetAssemblyName(Path.Combine(AppContext.BaseDirectory, "FanControl.Library.dll")).Version; }
+        catch { return null; }
+    }
+
+    /// <summary>The engine, or null and why. An older FanControl than the one this build references cannot bind its
+    /// types (.NET does not load a lower assembly version): that is reported as such instead of failing the call.</summary>
+    internal static EngineBridge? TryEngine(IEngineProvider engines, out string reason)
+    {
+        try { return engines.TryGetEngine(out reason); }
+        catch (Exception e) when (e is FileNotFoundException or FileLoadException or TypeLoadException or MissingMethodException)
+        {
+            reason = VersionMismatch(RequiredFanControlVersion(), LoadedFanControlVersion())
+                     ?? $"Incompatible FanControl version ({e.GetType().Name}: {e.Message}). Virtual sensors still work.";
+            return null;
+        }
+    }
+
+    internal static string? VersionMismatch(Version? required, Version? loaded) =>
+        required is not null && loaded is not null && loaded.Major < required.Major
+            ? $"This plugin build needs FanControl V{required.Major} or newer; this is V{loaded.Major}. Update FanControl, or run install.ps1 to build the plugin against this version. Virtual sensors still work."
+            : null;
+
     public static IReadOnlyList<McpTool> Create(IEngineProvider engines, PluginSettings settings, IReadOnlyList<VirtualSensor> virtualSensors)
     {
         EngineBridge Engine()
-            => engines.TryGetEngine(out var reason) ?? throw new ToolException("FanControl engine not reachable: " + reason);
+            => TryEngine(engines, out var reason) ?? throw new ToolException("FanControl engine not reachable: " + reason);
 
         void RequireWrite()
         {
@@ -190,14 +221,14 @@ internal static class FanControlTools
                     var o = new JsonObject
                     {
                         ["pluginVersion"] = typeof(FanControlTools).Assembly.GetName().Version?.ToString(3),
-                        ["fanControlVersion"] = typeof(FanControl.Domain.Engine.IFanControlEngine).Assembly.GetName().Version?.ToString(),
+                        ["fanControlVersion"] = LoadedFanControlVersion()?.ToString(),
                         ["mode"] = engines.Mode,
                         ["allowWrite"] = settings.AllowWrite,
                         ["minimumManualPercent"] = settings.MinimumManualPercent,
                         ["virtualSensors"] = VirtualJson(),
                         ["update"] = engines.UpdateStatus ?? new JsonObject { ["disabled"] = "checkForUpdates is false in FanControl.MCP.json" },
                     };
-                    var engine = engines.TryGetEngine(out var reason);
+                    var engine = TryEngine(engines, out var reason);
                     if (engine is null) { o["engineAttached"] = false; o["engineError"] = reason; }
                     else foreach (var (k, v) in engine.Status()) o[k] = v?.DeepClone();
                     return o;

@@ -24,6 +24,7 @@ static class RestorePointPersistenceTests
         {
             RoundTrip(check, "fallback settings", RestorePointStore.FallbackSettings(), Path.Combine(dir, "fallback.json"));
             if (FanControlServiceSettings() is { } fc) RoundTrip(check, "FanControl's settings", fc, Path.Combine(dir, "fancontrol.json"));
+            else if (!File.Exists(ServiceDll)) Console.WriteLine("SKIP  restore points file with FanControl's service settings: no FanControl.Service (before V268)");
             else check("restore points file: FanControl's own serializer settings found", false, "FanControl.Service.dll not loadable");
             check("restore points file: config types limited to FanControl's Serializable classes",
                 RestorePointStore.ConfigType("FanControl.Serializable.SerializableGraphFanCurve") is not null
@@ -38,13 +39,14 @@ static class RestorePointPersistenceTests
         }
     }
 
+    private static string ServiceDll => Path.Combine(Environment.GetEnvironmentVariable("FANCONTROL_DIR") ?? @"C:\Program Files (x86)\FanControl", "FanControl.Service.dll");
+
     /// <summary>FanControl's serializer settings exactly as its service builds them (V289: FanControlServiceExtension).</summary>
     private static JsonSerializerSettings? FanControlServiceSettings()
     {
         try
         {
-            var path = Path.Combine(Environment.GetEnvironmentVariable("FANCONTROL_DIR") ?? @"C:\Program Files (x86)\FanControl", "FanControl.Service.dll");
-            var type = Assembly.LoadFrom(path).GetType("FanControl.Service.FanControlServiceExtension");
+            var type = Assembly.LoadFrom(ServiceDll).GetType("FanControl.Service.FanControlServiceExtension");
             return type?.GetMethod("GetSerializerSettings", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, null) as JsonSerializerSettings;
         }
         catch { return null; }
@@ -74,11 +76,12 @@ static class RestorePointPersistenceTests
         var control = new SerializableControlConfig
         {
             Identifier = "/lpc/control/1", NickName = "Front", Enable = true, SelectedFanCurve = new SerializableFanCurve { Name = "Case mix" },
-            PairedFanSensor = new SerializablePairedFanSensorConfig { Identifier = "/lpc/fan/1", Mode = (PairedFanSensorMode)1 },
-            SelectedStart = 16, SelectedStop = 7, MinimumPercent = 10, MaximumPercent = 90, SelectedOffset = 1.5f, SelectedCommandStepUp = 8, SelectedCommandStepDown = 4,
+            SelectedStart = 16, SelectedStop = 7, MinimumPercent = 10, SelectedOffset = 1.5f, SelectedCommandStepUp = 8, SelectedCommandStepDown = 4,
             ManualControl = true, ManualControlValue = 55, SelectedActivation = 2,
             // SelectedCommandStep (legacy, overrides Up/Down) is left out: FanControl's own settings do not write it either.
         };
+        SetPairedFan(control, "/lpc/fan/1");
+        typeof(SerializableControlConfig).GetProperty("MaximumPercent")?.SetValue(control, 90); // newer FanControl only
         var hardware = new SerializableSensorConfig { Identifier = "/cpu/temp", NickName = "CPU die", IsHidden = true };
 
         var created = new DateTimeOffset(2026, 12, 19, 14, 30, 5, TimeSpan.FromHours(1));
@@ -115,8 +118,31 @@ static class RestorePointPersistenceTests
         check($"restore points file ({what}): nested values (points, hysteresis, paired sensor, curve reference)",
             graph.Points.Count == 3 && graph.Points[1] == new Point(70.5, 55.25) && graph.HysteresisConfig.HysteresisValueDown == 3.5 && graph.HysteresisConfig.ResponseTimeDown == 8
             && graph.SelectedTempSource?.Identifier == "/cpu/temp" && graph.IsHidden
-            && c.PairedFanSensor?.Identifier == "/lpc/fan/1" && c.SelectedFanCurve?.Name == "Case mix" && c.ManualControlValue == 55 && c.SelectedCommandStepUp == 8 && c.SelectedCommandStepDown == 4
+            && PairedFanId(c) == "/lpc/fan/1" && c.SelectedFanCurve?.Name == "Case mix" && c.ManualControlValue == 55 && c.SelectedCommandStepUp == 8 && c.SelectedCommandStepDown == 4
             && ((IMixSensorConfig)rp.Sensors[1].Config).SelectedSensors.Select(s => s.Identifier).SequenceEqual(["Time/CPU avg", "/gpu/temp"]), "");
+    }
+
+    // V289 changed PairedFanSensor from ISensorId to IPairedFanSensorConfig (Identifier + Mode); set and read it either way.
+    private static void SetPairedFan(SerializableControlConfig control, string id)
+    {
+        var prop = typeof(SerializableControlConfig).GetProperty("PairedFanSensor")!;
+        object value;
+        if (prop.PropertyType == typeof(ISensorId)) value = new SerializableSensorId { Identifier = id };
+        else
+        {
+            var t = prop.PropertyType.Assembly.GetTypes().First(t => t.Name == "SerializablePairedFanSensorConfig");
+            value = Activator.CreateInstance(t)!;
+            t.GetProperty("Identifier")!.SetValue(value, id);
+            var mode = t.GetProperty("Mode")!;
+            mode.SetValue(value, Enum.ToObject(mode.PropertyType, 1));
+        }
+        prop.SetValue(control, value);
+    }
+
+    private static string? PairedFanId(SerializableControlConfig control)
+    {
+        var v = typeof(SerializableControlConfig).GetProperty("PairedFanSensor")!.GetValue(control);
+        return v?.GetType().GetProperty("Identifier")?.GetValue(v) as string;
     }
 
     /// <summary>A restore point outlives the bridge (FanControl or its service restarting, the plugin reloading) and

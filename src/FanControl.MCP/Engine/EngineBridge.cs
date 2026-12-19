@@ -72,7 +72,7 @@ internal sealed class EngineBridge
         {
             ["engineAttached"] = true,
             ["currentConfig"] = _state?.CurrentConfigFileName,
-            ["configFolder"] = _state?.ConfigFolder,
+            ["configFolder"] = ConfigFolder(_state),
             ["temperatureCount"] = Read(() => _engine.Temperatures.Count),
             ["customSensorCount"] = Read(() => _engine.CustomSensors.Count),
             ["fanSensorCount"] = Read(() => _engine.SpeedSensors.Count),
@@ -222,7 +222,7 @@ internal sealed class EngineBridge
             return SaveEngineSection(state) ? state.CurrentConfigFileName : throw new ToolException($"FanControl could not save '{file}'.");
 
         var existing = state.GetAvailableConfigs().FirstOrDefault(c => string.Equals(c, file, StringComparison.OrdinalIgnoreCase))
-                       ?? (File.Exists(Path.Combine(state.ConfigFolder, file)) ? file : null);
+                       ?? (ConfigFolder(state) is { } folder && File.Exists(Path.Combine(folder, file)) ? file : null);
         if (existing is not null && !overwrite)
             throw new ToolException($"Configuration '{existing}' already exists. Pass overwrite: true to replace it, or choose another name.");
         if (existing is not null) file = existing;
@@ -976,7 +976,7 @@ internal sealed class EngineBridge
         {
             o["targetCommand"] = Round(ctrl.CurrentCommand);
             o["externalOverride"] = ctrl.ExternalSourceOverride;
-            o["avoidMode"] = ctrl.InAvoidMode;
+            if (InterfaceProperty(ctrl, "InAvoidMode") is bool avoid) o["avoidMode"] = avoid; // V266+
         }
         if (config is not null)
         {
@@ -1128,6 +1128,23 @@ internal sealed class EngineBridge
             if (f is not null) return f.GetValue(target) as T;
         }
         return null;
+    }
+
+    /// <summary>The config folder; FanControl before V261 has no such property.</summary>
+    private static string? ConfigFolder(object? state) => state is null ? null : InterfaceProperty(state, "ConfigFolder") as string;
+
+    /// <summary>A property that newer FanControl versions add to an engine interface, read by name so the plugin also
+    /// builds and runs against versions without it. Looks at the class, then at its interfaces (explicit implementations).</summary>
+    internal static object? InterfaceProperty(object target, string name)
+    {
+        try
+        {
+            var t = target.GetType();
+            var p = t.GetProperty(name, BindingFlags.Instance | BindingFlags.Public)
+                    ?? t.GetInterfaces().Select(i => i.GetProperty(name)).FirstOrDefault(x => x is not null);
+            return p?.GetValue(target);
+        }
+        catch { return null; }
     }
 
     private static object? GetProperty(object target, string name)

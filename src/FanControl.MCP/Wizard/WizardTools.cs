@@ -48,7 +48,7 @@ internal static class WizardTools
 
     public static IEnumerable<McpTool> Create(IEngineProvider engines, PluginSettings settings, WizardContext ctx)
     {
-        EngineBridge Engine() => engines.TryGetEngine(out var reason) ?? throw new ToolException("FanControl engine not reachable: " + reason);
+        EngineBridge Engine() => FanControlTools.TryEngine(engines, out var reason) ?? throw new ToolException("FanControl engine not reachable: " + reason);
         void RequireWrite()
         {
             if (!settings.AllowWrite) throw new ToolException($"Write access is disabled (allowWrite=false in {settings.LoadedFrom}).");
