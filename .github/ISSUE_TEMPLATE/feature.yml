@@ -1,0 +1,28 @@
+name: Feature request
+description: A problem the current tools do not solve.
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem before the solution. Search open and closed issues first, and read
+        [CONTRIBUTING.md](https://github.com/huelsevoort/fancontrol-mcp/blob/main/CONTRIBUTING.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do, and why the current tools ([docs/tools.md](https://github.com/huelsevoort/fancontrol-mcp/blob/main/docs/tools.md)) do not solve it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution (optional)
+  - type: dropdown
+    id: internals
+    attributes:
+      label: Does it need FanControl internals?
+      description: See [What uses which API](https://github.com/huelsevoort/fancontrol-mcp/blob/main/docs/how-it-works.md#what-uses-which-api). Internals are expensive to keep working across FanControl updates.
+      options: ['No, the public plugin API is enough', 'Yes', Unknown]
+    validations:
+      required: true

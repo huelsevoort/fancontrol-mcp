@@ -27,6 +27,9 @@ during review, rewrite the body so it describes the PR as it is now.
 Every issue, PR and comment you write says that an AI wrote it: the PR's AI use section, elsewhere a closing line naming
 the assistant and model.
 
+A PR needs the `ci` check green before it can merge into `main`. Run `tools/test-compat.ps1` locally first
+([Development](docs/development.md)).
+
 ## Agent skills
 
 Matt Pocock's skills, checked in under `.agents/skills/` and `.claude/skills/`; see [docs/development.md](docs/development.md#agent-skills).

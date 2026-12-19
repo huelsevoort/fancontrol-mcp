@@ -980,10 +980,16 @@ async Task BindRetryTest()
     var port = ((IPEndPoint)free.LocalEndpoint).Port;
     free.Stop();
     var settingsPath = Path.Combine(AppContext.BaseDirectory, "FanControl.MCP.json");
-    var savedSettings = File.ReadAllText(settingsPath);
+    // FanControl V261–V267 move every *.json out of their own folder, here the test's, into Configurations\ when the engine
+    // tests start, so the settings file can be gone by now.
+    var savedSettings = File.Exists(settingsPath) ? File.ReadAllText(settingsPath) : null;
     File.WriteAllText(settingsPath, $$"""{ "port": {{port}}, "virtualSensorCount": 2 }""");
     try { await BindRetryOn(port); }
-    finally { File.WriteAllText(settingsPath, savedSettings); }
+    finally
+    {
+        if (savedSettings is null) File.Delete(settingsPath);
+        else File.WriteAllText(settingsPath, savedSettings);
+    }
 }
 
 async Task BindRetryOn(int port)

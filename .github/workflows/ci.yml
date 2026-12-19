@@ -1,0 +1,46 @@
+# Builds the plugin against the oldest supported FanControl and runs the SmokeTest on the oldest and newest tested version.
+# The "ci" job is the one required status check on main; add versions to the matrix, not to the ruleset.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoketest:
+    name: SmokeTest on FanControl V${{ matrix.fancontrol }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported and newest tested version, as in the README's compatibility table.
+        fancontrol: ['257', '289']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build against V257, test on V${{ matrix.fancontrol }}
+        shell: pwsh
+        run: ./tools/test-compat.ps1 -FanControl ${{ matrix.fancontrol }}
+
+  ci:
+    name: ci
+    if: always()
+    needs: smoketest
+    runs-on: ubuntu-latest
+    steps:
+      - name: All SmokeTests passed
+        run: test "${{ needs.smoketest.result }}" = success

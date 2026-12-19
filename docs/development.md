@@ -14,7 +14,30 @@ Release builds reference the oldest supported FanControl, so the DLL loads on ev
 `dotnet build src/FanControl.MCP -c Release -p:FanControlDir=<that folder>`. To check another FanControl version, point
 `FanControlDir` and the `FANCONTROL_DIR` environment variable of the SmokeTest at its unpacked ZIP.
 
+`tools/test-compat.ps1` does both in one step, without an installed FanControl: it downloads the ZIPs into `.compat/`, builds
+against V257 and runs the SmokeTest unchanged on the version you name.
+
+```powershell
+./tools/test-compat.ps1 -FanControl 289       # or 257, or latest
+```
+
 `tools/fan-logger.ps1` and `tools/summarize-log.ps1` log and summarise temperatures, fans, load and clocks to CSV outside of MCP.
+
+## CI and releases
+
+| Workflow | When | What |
+|---|---|---|
+| `ci.yml` | every PR and push to `main` | `test-compat.ps1` on the oldest and newest tested FanControl; its `ci` job is the required check on `main` |
+| `compat.yml` | called by the two below, or by hand | builds once against V257 and runs that build on **every** FanControl release from V257 on (found automatically); also builds against the newest FanControl and tests there |
+| `fancontrol-weekly.yml` | Mondays, or by hand | `compat.yml`; opens an issue when it fails, and one when a newer FanControl than `ci.yml`'s passes |
+| `release.yml` | a pushed tag `vX.Y.Z` | checks the tag against `<Version>` in the csproj, runs `compat.yml`, and opens a **draft** release with exactly the tested V257 build |
+
+Why the V257 build: it is what releases ship, and .NET loads the FanControl version a plugin was built against or a newer one,
+never an older one. The build against the newest FanControl is what `install.ps1` does on a user's PC, and catches API changes
+at compile time. A newer build on an older FanControl fails by design; the SmokeTest covers the message it gives.
+
+When a new FanControl version is tested, raise the newest version in `ci.yml`'s matrix along with the README table.
+Releasing: bump `<Version>`, merge, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`; write the notes in the draft and publish it.
 
 ## Agent skills
 
