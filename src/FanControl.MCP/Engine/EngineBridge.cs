@@ -793,7 +793,8 @@ internal sealed class EngineBridge
             o["manualControl"] = config.ManualControl;
             o["manualPercent"] = config.ManualControlValue;
             o["fanCurve"] = config.SelectedFanCurve?.Name;
-            o["pairedFanSensorId"] = config.PairedFanSensor?.Identifier;
+            o["pairedFanSensorId"] = PairedFanSensorId(c, config);
+            if (PairedFanSensorMode(config) is { } mode) o["pairedFanSensorMode"] = mode;
             o["offset"] = config.SelectedOffset;
             o["minimumPercent"] = config.MinimumPercent;
             o["stepUp"] = config.SelectedCommandStepUp;
@@ -804,6 +805,24 @@ internal sealed class EngineBridge
         }
         return o;
     }
+
+    // FanControl V289 changed IControlConfig.PairedFanSensor from ISensorId to IPairedFanSensorConfig (Mode + Identifier).
+    // A direct call binds to one of the two signatures and throws MissingMethodException on the other side of that change,
+    // so the pairing is read by reflection: one build works with V285 to V289.
+
+    /// <summary>The fan sensor a control is paired with: the engine's effective one (it resolves V289's "use default"
+    /// mode), else the one in the config.</summary>
+    private static string? PairedFanSensorId(object control, IControlConfig config)
+    {
+        if (GetProperty(control, "PairedFanSensor") is ISensorId live && !string.IsNullOrEmpty(live.Identifier))
+            return live.Identifier;
+        if (string.Equals(PairedFanSensorMode(config), "None", StringComparison.Ordinal)) return null;
+        return (GetProperty(config, "PairedFanSensor") as ISensorId)?.Identifier;
+    }
+
+    /// <summary>V289+: how the pairing is chosen (UseDefault, Custom, None); null on older FanControl versions.</summary>
+    private static string? PairedFanSensorMode(IControlConfig config) =>
+        GetProperty(GetProperty(config, "PairedFanSensor"), "Mode")?.ToString();
 
     /// <summary>Generic dump of public scalar config properties (fan curve points, sources, hysteresis...).</summary>
     private static JsonObject ConfigToJson(object config)
