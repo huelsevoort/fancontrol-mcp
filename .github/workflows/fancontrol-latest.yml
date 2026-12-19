@@ -1,0 +1,57 @@
+# Weekly early warning: runs the current plugin source on the newest FanControl release.
+# On failure it opens one issue (or comments on the open one) so a FanControl update that breaks the plugin is seen before users report it.
+name: Newest FanControl
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoketest:
+    name: SmokeTest on the newest FanControl
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build against V257, test on the newest FanControl
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./tools/test-compat.ps1 -FanControl latest
+
+  report:
+    name: Report a failure
+    needs: smoketest
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          latest=$(gh release view -R Rem0o/FanControl.Releases --json tagName --jq .tagName)
+          title="Newest FanControl ($latest) fails the SmokeTest"
+          existing=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          body="The weekly run against FanControl $latest failed: $RUN_URL
+
+          Check the run's log, then update the compatibility table in the README once it is fixed or confirmed.
+
+          _Opened by the \`Newest FanControl\` workflow._"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body" --label bug --label needs-triage
+          fi

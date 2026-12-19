@@ -1,0 +1,70 @@
+name: Bug report
+description: Something in the plugin does not work as documented.
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [CONTRIBUTING.md](https://github.com/huelsevoort/fancontrol-mcp/blob/main/CONTRIBUTING.md) first, and search
+        open and closed issues. If an AI assistant writes this report, give it CONTRIBUTING.md too. Write "unknown" for
+        anything you do not know; do not let a model fill the gap.
+  - type: input
+    id: versions
+    attributes:
+      label: Plugin and FanControl version, mode
+      description: From `get_status` and FanControl's About. Mode is desktop app or Windows service.
+      placeholder: plugin 1.2.0, FanControl V289, service
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: engineAttached and engineError
+      description: From `get_status`.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: AI client and model
+      placeholder: Claude Desktop 1.x, Claude Opus 5.5
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered, from a fresh start, with the tool names and the arguments that were sent.
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: Expected and actual result
+      description: The exact tool response or error text, not a paraphrase. Long output in a `<details>` block.
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: Does it happen every time?
+      options: [Every time, Sometimes, Once]
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Changed settings
+      description: Your `Plugins\FanControl.MCP.json`, **with `authToken` removed**. Leave empty if unchanged.
+      render: json
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware, only if relevant
+      description: Mainboard, sensor chip, GPU, cooler.
+  - type: textarea
+    id: cause
+    attributes:
+      label: Suspected cause (optional)
+      description: Mark guesses as guesses. Code references must point to a real file and line in this repo.

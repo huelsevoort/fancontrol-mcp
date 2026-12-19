@@ -48,7 +48,11 @@ Rules that save us the most time:
 ## Pull requests
 
 **Open an issue first** for anything larger than a small fix, and wait until the approach is agreed. Unsolicited large PRs, especially
-refactors, renames, reformatting or "cleanups", are closed.
+refactors, renames, reformatting or "cleanups", are closed. With an assistant that has Matt Pocock's skills, `grill-with-docs` is a
+good way to sharpen the approach first; it uses the [glossary](docs/glossary.md) and the files in [docs/agents/](docs/agents/).
+
+`main` is protected: every change goes through a PR, and the `ci` check (build against FanControl V257, SmokeTest on the oldest and
+newest tested FanControl) must pass. `tools/test-compat.ps1` runs the same check locally, see [Development](docs/development.md).
 
 Requirements:
 

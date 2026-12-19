@@ -26,3 +26,24 @@ during review, rewrite the body so it describes the PR as it is now.
 
 Every issue, PR and comment you write says that an AI wrote it: the PR's AI use section, elsewhere a closing line naming
 the assistant and model.
+
+A PR needs the `ci` check green before it can merge into `main`. Run `tools/test-compat.ps1` locally first
+([Development](docs/development.md)).
+
+## Agent skills
+
+Set up for [Matt Pocock's skills](https://github.com/mattpocock/skills): `grill-with-docs` before a larger change, `to-spec`
+and `to-tickets` to publish the plan, `pr` for the PR body.
+
+### Issue tracker
+
+GitHub Issues in this repo, through `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See
+`docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single context: `docs/glossary.md` and `docs/adr/`. See `docs/agents/domain.md`.
