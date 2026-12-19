@@ -79,6 +79,7 @@ static class EngineTests
         OrderAndFailureTests(check, load);
         KindTests(check);
         HiddenTests(check, load);
+        RestorePointPersistenceTests.Run(check, load);
         MixTriggerTests(check, load);
     }
 

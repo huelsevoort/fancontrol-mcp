@@ -161,22 +161,34 @@ internal static class WizardTools
             }, Idempotent: false);
 
         yield return new McpTool("create_restore_point", "Create restore point",
-            "Snapshots all controls, fan curves and custom sensors in memory so later experiments can be undone with restore_restore_point.",
+            "Snapshots all controls, fan curves and custom sensors so later experiments can be undone with restore_restore_point. " +
+            "Kept across FanControl restarts (newest 20; automatic ones from measurements and baselines are dropped first).",
             Schema.Object(("label", Schema.String("Short description."), false)),
             ReadOnly: false,
             a => Engine().CreateRestorePoint(Arg.OptString(a, "label") ?? "manual"), Idempotent: false);
 
-        yield return new McpTool("list_restore_points", "List restore points", "Restore points of this FanControl session (newest last).",
+        yield return new McpTool("list_restore_points", "List restore points", "Saved restore points, also from before a FanControl restart (newest last). automatic=true: created by a measurement or baseline.",
             Schema.Object(), ReadOnly: true, _ => new JsonObject { ["restorePoints"] = Engine().RestorePoints() });
 
         yield return new McpTool("restore_restore_point", "Restore",
             "Returns controls, fan curves and custom sensors to a restore point and deletes curves/sensors created after it. The saved config file is not changed.",
-            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false)),
+            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false),
+                ("force", Schema.Boolean("Restore a restore point saved by another FanControl version (savedByFanControl in list_restore_points); its newer settings get defaults."), false)),
             ReadOnly: false,
             a =>
             {
                 RequireWrite();
-                return Engine().Restore(Arg.OptString(a, "id"));
+                return Engine().Restore(Arg.OptString(a, "id"), Arg.OptBool(a, "force") ?? false);
+            }, Destructive: true);
+
+        yield return new McpTool("delete_restore_point", "Delete restore point",
+            "Deletes one restore point. Fans, curves and sensors are not changed.",
+            Schema.Object(("id", Schema.String("Restore point id (list_restore_points)."), true)),
+            ReadOnly: false,
+            a =>
+            {
+                RequireWrite();
+                return Engine().DeleteRestorePoint(Arg.String(a, "id"));
             }, Destructive: true);
 
         yield return new McpTool("list_hardware_sensors", "List load/clock/power sensors",

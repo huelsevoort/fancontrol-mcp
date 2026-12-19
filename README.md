@@ -140,11 +140,18 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Control | `set_fan_speed`, `set_fan_automatic`, `set_control_enabled`, `set_hidden`, `set_virtual_sensor` |
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
 | Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
-| Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `classify_sensors`, `analyze_fan_setup` |
+| Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `delete_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `classify_sensors`, `analyze_fan_setup` |
 | Configs | `load_config`, `save_config` (optional `name` saves as a new config file, which becomes the active one; `overwrite` to replace) |
 | Knowledge | `get_fan_curve_guide` |
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.
+
+Restore points survive a restart of FanControl or its service: they are kept in `Plugins\FanControl.MCP.restore-points.json`
+(each entry in FanControl's own config format). The newest 20 are kept; restore points the plugin creates itself
+(before a measurement or a baseline, `automatic: true`) are dropped before your own. Restoring matches controls,
+sensors and curves by id/name, so it also works after a restart.
+A restore point saved by another FanControl version is only restored with `force=true`; an entry that cannot be
+read is skipped with a warning and its live item is left alone.
 
 ### Fan curves
 
