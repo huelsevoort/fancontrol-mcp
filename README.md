@@ -146,6 +146,26 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.
 
+### Measurements
+
+`start_measurement` records every few seconds until `stop_measurement` or `max_minutes` (default 60, at most 180). Every sample is
+also appended to a CSV file, one row per sample with `time`, `phase`, `gpu_limit_reason` and one column per metric (`cpu_temp_c`,
+`gpu_clock_mhz`, `temp <sensor>`, `rpm <fan>`, `pct <control>` …), so nothing is lost when the measurement stops or FanControl restarts:
+
+- Folder: `Plugins\FanControl.MCP.measurements` next to the plugin (e.g. `C:\Program Files (x86)\FanControl\Plugins\FanControl.MCP.measurements`).
+  Like the Plugins folder, only SYSTEM and administrators can write there and every user can read, also when FanControl runs as the
+  SYSTEM service. `%ProgramData%` is deliberately not used: every user may create files there, so fake measurements could be planted.
+  If the Plugins folder is not writable, `%LocalAppData%\FanControl.MCP\measurements` of the account FanControl runs as is used.
+  The newest 20 files are kept.
+- Format: comma-separated, `.` as decimal point, UTF-8. Excel with a German (or other `;`/`,`) locale splits it wrongly on
+  double-click: open it via **Data → From Text/CSV** (delimiter comma, file origin UTF-8, locale English) or in LibreOffice/Power BI/Python.
+  Text cells starting with `= + - @` get a leading `'` so spreadsheets never run them as formulas.
+- `start_measurement` and `get_measurement_summary` return the path as `file`; `get_measurement_summary` with `file: "latest"` or a
+  file name summarises a saved measurement after a restart.
+- `hints` flags phases shorter than 10 minutes under load: a case needs ~10–15 minutes to heat-soak, so short phases read too cool.
+
+For logging without an MCP client, see `tools/fan-logger.ps1` below.
+
 Restore points survive a restart of FanControl or its service: they are kept in `Plugins\FanControl.MCP.restore-points.json`
 (each entry in FanControl's own config format). The newest 20 are kept; restore points the plugin creates itself
 (before a measurement or a baseline, `automatic: true`) are dropped before your own. Restoring matches controls,

@@ -135,7 +135,8 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
                 // Built on every attempt and kept only on success, so a failed attempt leaves nothing behind.
                 var version = typeof(McpPlugin).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
                 var dir = Path.GetDirectoryName(typeof(McpPlugin).Assembly.Location) ?? AppContext.BaseDirectory;
-                wizard = new WizardContext(new SystemProfile(dir), new MeasurementRecorder(() => ((IEngineProvider)this).TryGetEngine(out _), Log));
+                wizard = new WizardContext(new SystemProfile(dir), new MeasurementRecorder(() => ((IEngineProvider)this).TryGetEngine(out _), Log,
+                    Path.Combine(dir, MeasurementFile.FolderName)));
                 var tools = FanControlTools.Create(this, _settings, _virtualSensors).Concat(WizardTools.Create(this, _settings, wizard));
                 var protocol = new McpProtocol(tools, "fancontrol-mcp", version, FanControlTools.Instructions, Log,
                     TuningSkill.Resources.Append(WizardTools.UiResource), TuningSkill.Prompts);
