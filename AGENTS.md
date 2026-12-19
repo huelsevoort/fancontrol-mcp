@@ -26,3 +26,13 @@ during review, rewrite the body so it describes the PR as it is now.
 
 Every issue, PR and comment you write says that an AI wrote it: the PR's AI use section, elsewhere a closing line naming
 the assistant and model.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in `huelsevoort/fancontrol-mcp`, via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: glossary in `docs/glossary.md`, ADRs in `docs/adr/`. See `docs/agents/domain.md`.
