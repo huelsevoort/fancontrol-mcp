@@ -144,8 +144,7 @@ internal static class WizardTools
                 JsonObject? plan;
                 lock (ctx.Plans) ctx.Plans.TryGetValue(Arg.String(a, "plan_id"), out plan);
                 if (plan is null) throw new ToolException("Unknown plan_id. Call propose_baseline_config again.");
-                return PlanExecutor.Apply(Engine(), plan, min => min < settings.MinimumManualPercent && min > 0
-                    ? $"minimum {min} % is below the configured safety floor of {settings.MinimumManualPercent} %." : null);
+                return PlanExecutor.Apply(Engine(), plan, settings.MinimumManualPercent);
             }, Destructive: true, Idempotent: false);
 
         yield return new McpTool("listening_test", "Listening test",
