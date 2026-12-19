@@ -29,8 +29,7 @@ the assistant and model.
 
 ## Agent skills
 
-Matt Pocock's `mattpocock-skills` plugin, enabled for this repo in `.claude/settings.json` (Claude Code asks to install it on first
-open).
+Matt Pocock's skills; how to install them for each assistant is in [docs/development.md](docs/development.md#agent-skills).
 
 ### Issue tracker
 
