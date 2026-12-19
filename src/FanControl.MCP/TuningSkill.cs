@@ -41,6 +41,7 @@ internal static class TuningSkill
                     3. When complete, call propose_baseline_config, explain the plan and its warnings in plain words, and wait for my OK.
                     4. Apply it with apply_baseline_config, then help me validate it under my real workload with start_measurement / mark_phase /
                        get_measurement_summary (guard on). Compare clocks and temperatures; tune if needed.
+                       Offer the optional structured test series (plan_test_series, then compare_test_series) to see which component heats which sensor and which fan helps.
                     5. Only call save_config when I explicitly agree.
                     Follow the attached best-practice guide. Answer in the language I use.
                     """;

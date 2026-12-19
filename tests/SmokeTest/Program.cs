@@ -142,7 +142,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); TestSeriesTests(); HiddenPickTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -531,6 +531,90 @@ void MeasurementKeyTests()
 
     var named = FanControl.MCP.Wizard.MeasurementRecorder.Named([("a", "Temperature"), ("b", "Temperature"), ("c", "DIMM #1")]);
     Check("measurement: duplicate names get their id", named[1].Name == "Temperature (b)" && named[0].Name == "Temperature" && named[2].Name == "DIMM #1");
+}
+
+// Structured test series: plan order, heat soak, fan effect candidates, and the phase comparison on synthetic data.
+void TestSeriesTests()
+{
+    var detection = JsonNode.Parse("""
+        {
+          "gpus":[{"name":"NVIDIA GeForce RTX 2070","integrated":false}],
+          "controls":[
+            {"controlId":"/lpc/c/control/0","name":"CPU Fan","percent":40,"connected":true},
+            {"controlId":"/lpc/c/control/1","name":"Front","percent":35,"connected":true},
+            {"controlId":"/lpc/c/control/2","name":"AIO Pump","percent":100,"connected":true},
+            {"controlId":"/lpc/c/control/3","name":"Rear","percent":98,"connected":true},
+            {"controlId":"/lpc/c/control/4","name":"Empty","percent":30,"connected":false}
+          ]
+        }
+        """)!.AsObject();
+    var plan = FanControl.MCP.Wizard.TestSeries.Plan(detection, fanEffect: true, temperatureSensors: ["/nvme/0/temperature/0"]);
+    var labels = plan["phases"]!.AsArray().Select(p => p!["phase"]!.ToString()).ToList();
+    Check("test series: order with cool-downs and fan effect inside the combined load",
+        labels.SequenceEqual(["TS idle", "TS cpu", "TS cool cpu", "TS gpu", "TS cool gpu", "TS both", "TS fx CPU Fan", "TS both again", "TS fx Front", "TS cool both", "TS ssd", "TS cool ssd", "TS ram", "TS cool ram"]),
+        string.Join(" | ", labels));
+    var loads = plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "load" && !p["phase"]!.ToString().EndsWith("again")).ToList();
+    Check("test series: every load phase ≥ 10 min (heat soak)", loads.Count == 5 && loads.All(p => p!["minutes"]!.GetValue<int>() >= 10));
+    var fx = plan["fanEffectControls"]!.AsArray().Select(c => c!["name"]!.ToString()).ToList();
+    Check("test series: fan effect skips pump, disconnected and ~100 % outputs, only raises", fx.SequenceEqual(["CPU Fan", "Front"])
+        && plan["phases"]!.AsArray().Where(p => p!["kind"]!.ToString() == "fan_effect").All(p => p!["raiseTo"]!.GetValue<int>() == 100), string.Join(", ", fx));
+    var instr = string.Join("\n", plan["instructions"]!.AsArray().Select(i => i!.ToString()));
+    Check("test series: instructions keep the guard on and record extra sensors",
+        instr.Contains("guard=true") && instr.Contains("/nvme/0/temperature/0") && plan["totalMinutes"]!.GetValue<int>() == plan["phases"]!.AsArray().Sum(p => p!["minutes"]!.GetValue<int>()));
+    var noGpu = FanControl.MCP.Wizard.TestSeries.Plan(JsonNode.Parse("""{"gpus":[{"name":"Radeon iGPU","integrated":true}],"controls":[]}""")!.AsObject(),
+        ["cpu", "gpu", "both"], loadMinutes: 3, lang: "de");
+    var noGpuLabels = noGpu["phases"]!.AsArray().Select(p => p!["phase"]!.ToString()).ToList();
+    Check("test series: no dGPU drops GPU scenarios, minimum 10 min, German", noGpuLabels.SequenceEqual(["TS idle", "TS cpu", "TS cool cpu"])
+        && noGpu["phases"]![1]!["minutes"]!.GetValue<int>() == 10 && noGpu["title"]!.ToString().StartsWith("Strukturierte"), string.Join(" | ", noGpuLabels));
+    bool threw = false;
+    try { FanControl.MCP.Wizard.TestSeries.Plan(detection, ["cpu", "gaming"]); } catch (Exception) { threw = true; }
+    Check("test series: unknown scenario rejected", threw);
+
+    var sensors = FanControl.MCP.Wizard.TestSeries.SuggestSensors(JsonNode.Parse("""
+        [{"id":"/amdcpu/0/temperature/2","name":"Core (Tctl/Tdie)"},{"id":"/nvme/0/temperature/0","name":"Composite Temperature","origin":"Samsung SSD 990 PRO"},
+         {"id":"/memory/dimm/1/temperature/0","name":"DIMM #1"},{"id":"/lpc/c/temperature/3","name":"Temperature #4"}]
+        """)!.AsArray(), ["/MEMORY/dimm/1/temperature/0", "/amdcpu/0/temperature/2"]);
+    Check("test series: suggested sensors = curve sources + drives/DIMMs, no duplicates",
+        sensors.SequenceEqual(["/MEMORY/dimm/1/temperature/0", "/amdcpu/0/temperature/2", "/nvme/0/temperature/0"]), string.Join(", ", sensors));
+
+    JsonObject Phase(string label, double cpu, double gpu, double ssd, double front, double spread = 1) => new()
+    {
+        ["phase"] = label,
+        ["metrics"] = new JsonObject
+        {
+            ["cpu_temp_c"] = new JsonObject { ["avg"] = cpu, ["min"] = cpu - spread / 2, ["max"] = cpu + spread / 2 },
+            ["gpu_temp_c"] = new JsonObject { ["avg"] = gpu, ["min"] = gpu - 0.5, ["max"] = gpu + 0.5 },
+            ["temp Composite Temperature"] = new JsonObject { ["avg"] = ssd, ["min"] = ssd, ["max"] = ssd },
+            ["rpm Front"] = new JsonObject { ["avg"] = front, ["min"] = front, ["max"] = front },
+        },
+    };
+    var summary = new JsonObject
+    {
+        ["phases"] = new JsonArray(
+            Phase("A baseline", 40, 35, 40, 500),
+            Phase("TS idle", 40, 35, 40, 600),
+            Phase("TS cpu", 80, 38, 42, 900),
+            Phase("TS cool cpu", 43, 36, 41, 650),
+            Phase("TS gpu", 50, 70, 45, 1000, spread: 6),
+            Phase("TS cool gpu", 48, 40, 42, 700),
+            Phase("TS both", 85, 75, 48, 1300),
+            Phase("TS fx Front", 83, 71, 46, 1800),
+            Phase("TS ssd", 42, 36, 68, 650)),
+    };
+    var cmp = FanControl.MCP.Wizard.TestSeries.Compare(summary);
+    var heated = cmp["sensorHeatedMostBy"]!.AsArray().ToDictionary(x => x!["metric"]!.ToString(), x => x!["heatedMostBy"]!.ToString());
+    Check("test series: attribution (CPU→both, GPU→both, SSD→ssd)", heated["cpu_temp_c"] == "both" && heated["gpu_temp_c"] == "both" && heated["temp Composite Temperature"] == "ssd",
+        string.Join(", ", heated.Select(h => $"{h.Key}={h.Value}")));
+    var cpuScenario = cmp["scenarios"]!.AsArray().First(s => s!["scenario"]!.ToString() == "cpu")!;
+    Check("test series: delta vs idle, hottest first", cpuScenario["hottest"]![0]!["metric"]!.ToString() == "cpu_temp_c" && cpuScenario["hottest"]![0]!["delta"]!.GetValue<double>() == 40
+        && cmp["fanRaisedMostBy"]!.AsArray().Any(f => f!["metric"]!.ToString() == "rpm Front" && f["raisedMostBy"]!.ToString() == "both"));
+    Check("test series: unsettled phase flagged", cmp["scenarios"]!.AsArray().First(s => s!["scenario"]!.ToString() == "gpu")!["steady"]!.GetValue<bool>() == false);
+    var effect = cmp["fanEffects"]![0]!;
+    Check("test series: fan effect against the interrupted load", effect["output"]!.ToString() == "Front" && effect["comparedWith"]!.ToString() == "TS both"
+        && effect["bestDrop"]!["metric"]!.ToString() == "gpu_temp_c" && effect["bestDrop"]!["delta"]!.GetValue<double>() == -4, effect.ToJsonString());
+    var cools = cmp["cooldowns"]!.AsArray();
+    Check("test series: cool-down recovery (cpu ok, gpu cool-down too warm)", cools[0]!["recovered"]!.GetValue<bool>() && !cools[1]!["recovered"]!.GetValue<bool>(), cools.ToJsonString());
+    Check("test series: no idle phase -> error", FanControl.MCP.Wizard.TestSeries.Compare(new JsonObject { ["phases"] = new JsonArray(Phase("TS cpu", 1, 1, 1, 1)) })["error"] is not null);
 }
 
 // set_hidden finds items by id first, else by a unique name; a control and its fan sensor often share a name.

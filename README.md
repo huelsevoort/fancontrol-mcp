@@ -122,6 +122,14 @@ NVIDIA: by ~84 °C because GPU Boost drops bins from ~83 °C), uses smoothed CPU
 liquid temperature for radiators, fixed pump speeds, slight positive pressure, and warns about anti-patterns (bottom radiators,
 bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD GPU control resetting Adrenalin tuning …).
 
+**Optional: structured test series.** `plan_test_series` returns a fixed protocol: idle → CPU only → GPU only → CPU+GPU → SSD → RAM,
+each load phase at least 10 minutes (heat soak) followed by a cool-down until temperatures are back near idle, with suggestions for what to
+run (realistic: Cinebench, a game benchmark; stress: OCCT, Prime95, FurMark; SSD/RAM: CrystalDiskMark, OCCT Memory, TestMem5) and the exact
+phase labels for `start_measurement` / `mark_phase`. The plugin starts and downloads nothing: you run the tools you already have.
+An optional **fan effect check** raises one fan output at a time to 100 % during the steady combined load (after a restore point, guard on,
+never lowering any fan, pumps left alone) and restores it. `compare_test_series` then shows steady-state deltas against idle, which load heats
+which sensor (e.g. GPU load → SSD temperature), which fans react, and how much each output cools each sensor.
+
 ## Built-in knowledge
 
 - **Guide** ([fan-curve-best-practices.md](src/FanControl.MCP/Guides/fan-curve-best-practices.md)), delivered as server instructions,
@@ -140,7 +148,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Control | `set_fan_speed`, `set_fan_automatic`, `set_control_enabled`, `set_hidden`, `set_virtual_sensor` |
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
 | Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
-| Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `analyze_fan_setup` |
+| Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `plan_test_series`, `compare_test_series`, `analyze_fan_setup` |
 | Configs | `load_config`, `save_config` |
 | Knowledge | `get_fan_curve_guide` |
 

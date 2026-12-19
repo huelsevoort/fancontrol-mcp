@@ -230,6 +230,57 @@ internal static class WizardTools
             "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running.",
             Schema.Object(("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false)),
             ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45));
+
+        yield return new McpTool("plan_test_series", "Plan structured test series",
+            "Optional wizard step after the baseline: an ordered protocol of fixed scenarios (idle, CPU only, GPU only, CPU+GPU, SSD, RAM) with heat-soak load phases " +
+            "(≥10 min), cool-downs, what the user should run in each (tools they already have; nothing is downloaded or started by the plugin) and the exact phase " +
+            "labels for start_measurement / mark_phase. Optional fan effect check: raise one fan output at a time to 100 % during the steady load (never lower). " +
+            "Nothing is changed. Evaluate with compare_test_series.",
+            Schema.Object(LanguageArg(),
+                ("scenarios", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(TestSeries.Scenarios.Select(s => (JsonNode)s).ToArray()) },
+                    ["description"] = "Scenarios to include (idle is always first). Default: all.",
+                }, false),
+                ("intensity", new JsonObject
+                {
+                    ["type"] = "string", ["enum"] = new JsonArray("realistic", "stress"),
+                    ["description"] = "realistic (default): benchmarks and games; stress: worst-case tools such as OCCT, Prime95, FurMark.",
+                }, false),
+                ("load_minutes", Schema.Integer("Minutes per CPU/GPU/combined load phase (default 10, at least 10 for heat soak).", TestSeries.MinLoadMinutes, 30), false),
+                ("cooldown_minutes", Schema.Integer("Minutes per cool-down (default 8; extend while temperatures have not settled).", 5, 20), false),
+                ("fan_effect", Schema.Boolean("Add the fan effect check (default false)."), false),
+                ("fan_effect_controls", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
+                    ["description"] = $"Control ids or names for the fan effect check. Default: the first {TestSeries.MaxFanEffectControls} connected non-pump outputs below 95 %.",
+                }, false)),
+            ReadOnly: true,
+            a =>
+            {
+                var e = Engine();
+                var sensors = TestSeries.SuggestSensors(e.Temperatures(true), MeasurementRecorder.CurveSources(e.FanCurves()));
+                return TestSeries.Plan(Detect(e), StringList(a, "scenarios"), Arg.OptString(a, "intensity") ?? "realistic",
+                    Arg.OptIntOrNull(a, "load_minutes") ?? TestSeries.MinLoadMinutes, Arg.OptIntOrNull(a, "cooldown_minutes") ?? 8,
+                    Arg.OptBool(a, "fan_effect") ?? false, StringList(a, "fan_effect_controls"), sensors, Lang(a));
+            });
+
+        yield return new McpTool("compare_test_series", "Compare test series",
+            "Evaluates a measurement recorded with the phase labels of plan_test_series: steady-state deltas of every temperature, fan RPM and control % per scenario " +
+            "against idle, which scenario heats each sensor and raises each fan most, the effect of each fan output in the fan effect check, and whether cool-downs " +
+            "returned to idle. Built on get_measurement_summary; works while running.",
+            Schema.Object(LanguageArg(),
+                ("skip_seconds", Schema.Integer("Ignore the first seconds of each phase (heat soak, default 300).", 0, 900), false)),
+            ReadOnly: true,
+            a => TestSeries.Compare(ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 300), Lang(a)));
+    }
+
+    private static List<string>? StringList(JsonObject a, string name)
+    {
+        if (a[name] is null) return null;
+        if (a[name] is not JsonArray arr) throw new ToolException($"'{name}' must be an array of strings.");
+        return arr.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s
+            : throw new ToolException($"'{name}' must contain strings.")).ToList();
     }
 
     private static List<string>? SensorList(JsonObject a)
