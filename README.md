@@ -141,7 +141,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
 | Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
 | Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `classify_sensors`, `analyze_fan_setup` |
-| Configs | `load_config`, `save_config` |
+| Configs | `load_config`, `save_config` (optional `name` saves as a new config file, which becomes the active one; `overwrite` to replace) |
 | Knowledge | `get_fan_curve_guide` |
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.
@@ -155,6 +155,19 @@ and `mark_phase("gpu load")` during a GPU-only load. Per sensor it reports the r
 limits, `invalid` for impossible values), a role suggestion, a confidence and whether the sensor is usable as a fan curve source.
 The heuristics (thresholds: rise ≥ 2 °C and twice the noise, noise ≥ 1.5 °C/sample, plausible range −10…125 °C) are documented in
 `Wizard/SensorClassifier.cs`.
+
+### Smaller answers
+
+On large setups `get_snapshot` and `list_fan_curves` return a lot of JSON. They, and `list_temperatures`, `list_fans` and
+`list_controls`, take two optional arguments; without them the output is unchanged:
+
+- `filter`: only items whose name (or original name) contains the text, case-insensitive, or whose id equals it,
+  e.g. `{"filter": "gpu"}`. In `get_snapshot` it applies to every section.
+- `detail`: `"full"` (default) or `"short"`. Short keeps per item only id, name (plus `originalName` when renamed),
+  value/current %, enabled, mode (manual/automatic), manual % and fan curve; for curves name, type, current output and what the
+  curve depends on: temperature `source` (graph, linear, trigger, auto), `curves` and `mixFunction` (mix), `control` (sync). In `get_snapshot`, short also leaves out the constant DIMM limit pseudo-sensors ("Thermal Sensor High
+  Limit" and the like, hardware sensors whose name ends in "Limit") and reports how many in `omittedLimitSensors`; with a
+  `filter` they stay in.
 
 ### Virtual sensors
 
