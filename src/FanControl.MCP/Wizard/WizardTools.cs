@@ -197,11 +197,41 @@ internal static class WizardTools
                 return new JsonObject { ["sensors"] = e.HardwareSensorsJson(types) };
             });
 
+        yield return new McpTool("list_hwinfo_sensors", "List HWiNFO readings",
+            "Readings HWiNFO shares while it runs with 'Shared Memory Support' enabled (free version: 12 h at a time): power, effective clocks, voltages, " +
+            "SSD/RAM/VRM temperatures, also for GPUs without nvidia-smi. Pass ids (or labels) to start_measurement's hwinfo_readings to record them. " +
+            "Errors clearly when HWiNFO is not running or shared memory is off. Optional; nothing else needs HWiNFO.",
+            Schema.Object(
+                ("filter", Schema.String("Case-insensitive text that sensor, label or unit must contain, e.g. 'power', 'NVMe', 'W'."), false),
+                ("types", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(HwInfoSharedMemory.TypeNames.Skip(1).Select(t => (JsonNode)t).ToArray()) },
+                    ["description"] = "Only these reading types. Default: all.",
+                }, false)),
+            ReadOnly: true,
+            a =>
+            {
+                var snap = HwInfoSharedMemory.Read();
+                var filter = Arg.OptString(a, "filter");
+                var types = (a["types"] as JsonArray)?.Select(t => t?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var list = snap.Readings.Where(r => (types is not { Count: > 0 } || types.Contains(r.Type))
+                    && (string.IsNullOrWhiteSpace(filter) || $"{r.Sensor} {r.Label} {r.Unit}".Contains(filter, StringComparison.OrdinalIgnoreCase))).ToList();
+                return new JsonObject
+                {
+                    ["version"] = $"{snap.Version}.{snap.Revision}",
+                    ["polled"] = snap.PollTime?.ToString("HH:mm:ss"),
+                    ["total"] = snap.Readings.Count,
+                    ["readings"] = new JsonArray(list.Take(400).Select(r => (JsonNode)r.ToJson()).ToArray()),
+                    ["truncated"] = list.Count > 400 ? true : null,
+                };
+            });
+
         yield return new McpTool("start_measurement", "Start measurement",
             "Starts recording temperatures, fan RPM, control %, CPU/GPU load, clocks and power every few seconds while the user runs a real workload (game, render). " +
             "Label phases with mark_phase when you change settings (A/B test), read results with get_measurement_summary. " +
             "With guard=true (default) a restore point is created and automatically restored if CPU or GPU reach their alarm temperature. " +
-            "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'.",
+            "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'. " +
+            "With HWiNFO running (shared memory on), hwinfo_readings adds its readings as 'hwinfo LABEL [UNIT]'.",
             Schema.Object(
                 ("phase", Schema.String("Label of the first phase, e.g. 'A baseline'."), false),
                 ("interval_seconds", Schema.Integer("Sampling interval (default 5).", 2, 60), false),
@@ -213,10 +243,15 @@ internal static class WizardTools
                 {
                     ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
                     ["description"] = "Temperature sensor ids to record besides CPU and GPU (see list_temperatures with include_hidden). Default: every sensor a fan curve reads.",
+                }, false),
+                ("hwinfo_readings", new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
+                    ["description"] = "Optional HWiNFO readings to record: ids from list_hwinfo_sensors, 'Sensor: Label' or a unique label. Needs HWiNFO with shared memory enabled.",
                 }, false)),
             ReadOnly: false,
             a => ctx.Recorder.Start(Arg.OptString(a, "phase") ?? "A baseline", Arg.OptIntOrNull(a, "interval_seconds") ?? 5, Arg.OptIntOrNull(a, "max_minutes") ?? 60,
-                Arg.OptFloat(a, "cpu_max"), Arg.OptFloat(a, "gpu_max"), Arg.OptBool(a, "guard") ?? true, SensorList(a)), Idempotent: false);
+                Arg.OptFloat(a, "cpu_max"), Arg.OptFloat(a, "gpu_max"), Arg.OptBool(a, "guard") ?? true, SensorList(a, "temperature_sensors"), SensorList(a, "hwinfo_readings")), Idempotent: false);
 
         yield return new McpTool("mark_phase", "Mark measurement phase",
             "Starts a new labelled phase in the running measurement (call right after changing fan settings).",
@@ -232,12 +267,12 @@ internal static class WizardTools
             ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45));
     }
 
-    private static List<string>? SensorList(JsonObject a)
+    private static List<string>? SensorList(JsonObject a, string name)
     {
-        if (a["temperature_sensors"] is null) return null;
-        if (a["temperature_sensors"] is not JsonArray arr) throw new ToolException("'temperature_sensors' must be an array of sensor ids.");
+        if (a[name] is null) return null;
+        if (a[name] is not JsonArray arr) throw new ToolException($"'{name}' must be an array of sensor ids.");
         return arr.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s
-            : throw new ToolException("'temperature_sensors' must contain sensor id strings.")).ToList();
+            : throw new ToolException($"'{name}' must contain sensor id strings.")).ToList();
     }
 
     private static IEnumerable<string> ProcessNames()

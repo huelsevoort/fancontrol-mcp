@@ -12,6 +12,7 @@ Sources and confidence levels: `docs/research/*.md` in the plugin repository (th
 4. Propose concrete changes with one sentence of reasoning each, then **wait for a yes** before writing.
 5. Apply (`apply_baseline_config`, `update_fan_curve`, `update_control_tuning`, `set_fan_automatic`). A restore point is created by the baseline; create one yourself before larger experiments.
 6. Validate under the user's real load: `start_measurement` (guard on) → change → `mark_phase` → `get_measurement_summary`. Compare clocks at similar load: lower clocks = performance loss. Re-run a baseline phase at the end to catch heat-soak drift.
+   If the user runs HWiNFO with shared memory on, `list_hwinfo_sensors` + `start_measurement(hwinfo_readings)` add CPU package power, effective clocks, VRM/SSD/RAM temperatures and non-NVIDIA GPU power. Optional: never ask the user to install HWiNFO just for a measurement.
 7. Changes live in memory only. `save_config` only after the user agrees; otherwise a restart reverts everything.
 8. Never leave a fan in manual mode by accident; hand it back with `set_fan_automatic`.
 

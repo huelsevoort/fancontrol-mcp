@@ -30,6 +30,7 @@ internal sealed class MeasurementRecorder : IDisposable
     private Keys? _keys;
     private int _sampling;
     private readonly string? _nvidiaSmi;
+    private bool _hwinfoFailing;
 
     private sealed record Sample(DateTime Time, string Phase, Dictionary<string, double> Values, string? GpuThrottle);
     private sealed record Guard(double CpuMax, double GpuMax, string RestorePointId);
@@ -38,6 +39,9 @@ internal sealed class MeasurementRecorder : IDisposable
     {
         /// <summary>Further temperatures recorded as "temp NAME": the caller's list, or every sensor a fan curve reads.</summary>
         public IReadOnlyList<(string Id, string Name)> Temps { get; init; } = [];
+
+        /// <summary>HWiNFO shared-memory readings recorded as "hwinfo LABEL [UNIT]" (only when the caller asked for them).</summary>
+        public IReadOnlyList<(string Id, string Name)> HwInfo { get; init; } = [];
     }
 
     public MeasurementRecorder(Func<EngineBridge?> bridge, Action<string> log)
@@ -51,7 +55,7 @@ internal sealed class MeasurementRecorder : IDisposable
     public bool Running { get { lock (_lock) return _timer is not null; } }
 
     public JsonObject Start(string phase, int intervalSeconds, int maxMinutes, double? cpuMax, double? gpuMax, bool guard,
-        IReadOnlyList<string>? temperatureSensors = null)
+        IReadOnlyList<string>? temperatureSensors = null, IReadOnlyList<string>? hwinfoReadings = null)
     {
         var bridge = _bridge() ?? throw new ToolException("FanControl engine not reachable.");
         intervalSeconds = Math.Clamp(intervalSeconds, 2, 60);
@@ -74,6 +78,12 @@ internal sealed class MeasurementRecorder : IDisposable
                                              && unknown.All(u => u != id))
                 .Select(id => allTemps.First(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase))).ToList()),
         };
+        if (hwinfoReadings is { Count: > 0 })
+        {
+            // Fails here, before anything is recorded, when HWiNFO is not running or shared memory is off.
+            var hwinfo = HwInfoSharedMemory.Resolve(HwInfoSharedMemory.Read(), hwinfoReadings);
+            keys = keys with { HwInfo = Named(hwinfo.Select(r => (r.Id, HwInfoSharedMemory.MetricName(r)))) };
+        }
 
         Guard? g = null;
         if (guard)
@@ -91,6 +101,7 @@ internal sealed class MeasurementRecorder : IDisposable
             _samples.Clear();
             _events.Clear();
             _keys = keys;
+            _hwinfoFailing = false;
             _guard = g;
             _phase = string.IsNullOrWhiteSpace(phase) ? "A" : phase.Trim();
             _started = DateTime.Now;
@@ -133,6 +144,7 @@ internal sealed class MeasurementRecorder : IDisposable
                     ["cpuTemperature"] = _keys.CpuTemp, ["gpuTemperature"] = _keys.GpuTemp,
                     ["temperatures"] = new JsonArray(_keys.Temps.Select(t => (JsonNode)JsonValue.Create(t.Id)!).ToArray()),
                     ["fans"] = _keys.Fans.Count,
+                    ["hwinfo"] = _keys.HwInfo.Count == 0 ? null : new JsonArray(_keys.HwInfo.Select(h => (JsonNode)JsonValue.Create(h.Id)!).ToArray()),
                     ["cpuClocks"] = _keys.CpuClocks.Count, ["gpu"] = _nvidiaSmi is not null ? "nvidia-smi" : _keys.GpuClock is not null ? "FanControl sensors" : "temperature only",
                 },
                 ["events"] = new JsonArray(_events.Select(e => (JsonNode)e.DeepClone()).ToArray()),
@@ -221,6 +233,8 @@ internal sealed class MeasurementRecorder : IDisposable
             if (keys.GpuClock is not null && hw.GetValueOrDefault(keys.GpuClock) is { } gc) values["gpu_clock_mhz"] = gc;
             if (keys.GpuPower is not null && hw.GetValueOrDefault(keys.GpuPower) is { } gp) values["gpu_power_w"] = gp;
 
+            if (keys.HwInfo.Count > 0) ReadHwInfo(keys, values);
+
             string? throttle = null;
             if (_nvidiaSmi is not null && QueryNvidia() is { } nv)
             {
@@ -267,6 +281,22 @@ internal sealed class MeasurementRecorder : IDisposable
         catch (Exception e)
         {
             AddEvent("guard-error", $"Limit reached but restore failed: {e.Message}");
+        }
+    }
+
+    private void ReadHwInfo(Keys keys, Dictionary<string, double> values)
+    {
+        try
+        {
+            var byId = HwInfoSharedMemory.Read().Readings.ToDictionary(r => r.Id, r => r.Value, StringComparer.OrdinalIgnoreCase);
+            foreach (var (id, name) in keys.HwInfo)
+                if (byId.TryGetValue(id, out var v) && double.IsFinite(v)) values[$"hwinfo {name}"] = v;
+            if (_hwinfoFailing) { _hwinfoFailing = false; AddEvent("hwinfo", "HWiNFO readings available again."); }
+        }
+        catch (ToolException e)
+        {
+            // HWiNFO closed or its free 12-hour shared memory window ended: keep measuring everything else, say so once.
+            if (!_hwinfoFailing) { _hwinfoFailing = true; AddEvent("hwinfo", e.Message); }
         }
     }
 
@@ -388,7 +418,8 @@ internal sealed class MeasurementRecorder : IDisposable
     {
         "cpu_temp_c" => 0, "gpu_temp_c" => 1, "cpu_clock_mhz" => 2, "cpu_clock_max_mhz" => 3, "cpu_effective_clock_mhz" => 3, "cpu_load_pct" => 4, "cpu_power_w" => 5,
         "gpu_clock_mhz" => 6, "gpu_load_pct" => 7, "gpu_power_w" => 8,
-        _ => key.StartsWith("temp ", StringComparison.Ordinal) ? 9 : key.StartsWith("rpm", StringComparison.Ordinal) ? 10 : 20,
+        _ => key.StartsWith("temp ", StringComparison.Ordinal) ? 9 : key.StartsWith("rpm", StringComparison.Ordinal) ? 10
+            : key.StartsWith("hwinfo ", StringComparison.Ordinal) ? 11 : 20,
     };
 
     private static double? Num(JsonNode? n) => n is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;

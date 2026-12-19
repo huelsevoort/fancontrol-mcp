@@ -142,7 +142,15 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); HwInfoTests(); }
+    if (remote is null)
+    {
+        // Without HWiNFO the tool answers with a clear error instead of failing the session; with HWiNFO it lists readings.
+        var hwi = await Call("list_hwinfo_sensors", new JsonObject { ["filter"] = "power" });
+        Check("list_hwinfo_sensors fails soft or lists", hwi?["isError"]?.GetValue<bool>() == true
+            ? hwi?["content"]?[0]?["text"]?.GetValue<string>().Contains("HWiNFO") == true
+            : hwi?["structuredContent"]?["readings"] is JsonArray);
+    }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -531,6 +539,89 @@ void MeasurementKeyTests()
 
     var named = FanControl.MCP.Wizard.MeasurementRecorder.Named([("a", "Temperature"), ("b", "Temperature"), ("c", "DIMM #1")]);
     Check("measurement: duplicate names get their id", named[1].Name == "Temperature (b)" && named[0].Name == "Temperature" && named[2].Name == "DIMM #1");
+}
+
+// HWiNFO shared memory: parsed from a synthetic buffer in HWiNFO's documented layout (v1 and v2 element sizes).
+void HwInfoTests()
+{
+    byte[] Buffer(uint signature, int sensorSize, int readingSize, bool utf8)
+    {
+        var sensors = new (uint Id, uint Inst, string Orig, string User)[] { (0xf0000300, 0, "CPU [#0]: AMD Ryzen 7 9800X3D", ""), (0xf0001000, 1, "S.M.A.R.T.: Samsung 990 PRO", "NVMe system") };
+        var readings = new (uint Type, uint Sensor, uint Id, string Label, string Unit, double Value)[]
+        {
+            (5, 0, 0x7000000, "CPU Package Power", "W", 88.25),
+            (6, 0, 0x6000010, "Core 0 T0 Effective Clock", "MHz", 4975.5),
+            (2, 0, 0x2000000, "Core VID", "V", 1.237),
+            (1, 1, 0x1000000, "Drive Temperature", "°C", 47),
+            (1, 0, 0x1000001, "Drive Temperature", "°C", 61),
+        };
+        int header = 48, sOff = header, rOff = sOff + sensors.Length * sensorSize;
+        var b = new byte[rOff + readings.Length * readingSize];
+        void U32(int o, uint v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o), v);
+        void F64(int o, double v) => System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(b.AsSpan(o), v);
+        void Str(int o, string v, Encoding e) => e.GetBytes(v).CopyTo(b, o);
+        U32(0, signature); U32(4, utf8 ? 2u : 1u); U32(8, 1);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(12), 1766150000);
+        U32(20, (uint)sOff); U32(24, (uint)sensorSize); U32(28, (uint)sensors.Length);
+        U32(32, (uint)rOff); U32(36, (uint)readingSize); U32(40, (uint)readings.Length); U32(44, 2000);
+        for (var i = 0; i < sensors.Length; i++)
+        {
+            var o = sOff + i * sensorSize;
+            U32(o, sensors[i].Id); U32(o + 4, sensors[i].Inst);
+            Str(o + 8, sensors[i].Orig, Encoding.Latin1);
+            Str(o + 136, sensors[i].User, Encoding.Latin1);
+            if (utf8) Str(o + 264, sensors[i].User, Encoding.UTF8);
+        }
+        for (var i = 0; i < readings.Length; i++)
+        {
+            var o = rOff + i * readingSize;
+            var r = readings[i];
+            U32(o, r.Type); U32(o + 4, r.Sensor); U32(o + 8, r.Id);
+            Str(o + 12, r.Label, Encoding.Latin1); Str(o + 140, r.Label, Encoding.Latin1); Str(o + 268, r.Unit, Encoding.Latin1);
+            F64(o + 284, r.Value); F64(o + 292, r.Value - 1); F64(o + 300, r.Value + 1); F64(o + 308, r.Value);
+            if (utf8) { Str(o + 316, r.Label, Encoding.UTF8); Str(o + 444, r.Unit, Encoding.UTF8); }
+        }
+        return b;
+    }
+
+    foreach (var (name, sSize, rSize, utf8) in new[] { ("v1", 264, 316, false), ("v2", 392, 460, true), ("future", 420, 500, true) })
+    {
+        var snap = FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, sSize, rSize, utf8));
+        var r = snap.Readings;
+        Check($"hwinfo {name}: all readings parsed", r.Count == 5, string.Join(" | ", r.Select(x => $"{x.Sensor}/{x.Label}={x.Value}{x.Unit}")));
+        Check($"hwinfo {name}: power value, type, unit", r.Count == 5 && r[0].Type == "power" && r[0].Unit == "W" && r[0].Value == 88.25 && r[0].Max == 89.25);
+        Check($"hwinfo {name}: degree sign decoded", r.Count == 5 && r[3].Unit == "°C" && r[3].Value == 47);
+        Check($"hwinfo {name}: user sensor name preferred", r.Count == 5 && r[3].Sensor == "NVMe system" && r[0].Sensor == "CPU [#0]: AMD Ryzen 7 9800X3D");
+        Check($"hwinfo {name}: stable id", r.Count == 5 && r[0].Id == "hwinfo/f0000300/0/7000000", r.FirstOrDefault()?.Id ?? "");
+    }
+
+    var parsed = FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 392, 460, true));
+    var picked = FanControl.MCP.Wizard.HwInfoSharedMemory.Resolve(parsed, ["hwinfo/F0000300/0/7000000", "cpu [#0]: amd ryzen 7 9800x3d: core vid", "Core 0 T0 Effective Clock", "CPU Package Power"]);
+    Check("hwinfo: resolve by id, 'Sensor: Label' and unique label, no duplicates",
+        picked.Select(p => p.Label).SequenceEqual(["CPU Package Power", "Core VID", "Core 0 T0 Effective Clock"]), string.Join(", ", picked.Select(p => p.Label)));
+    Check("hwinfo: metric name with unit", FanControl.MCP.Wizard.HwInfoSharedMemory.MetricName(picked[0]) == "CPU Package Power [W]");
+    bool Throws(Action a, string contains)
+    {
+        try { a(); return false; }
+        catch (Exception e) { return e.GetType().Name == "ToolException" && e.Message.Contains(contains, StringComparison.OrdinalIgnoreCase); }
+    }
+    Check("hwinfo: ambiguous label rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Resolve(parsed, ["Drive Temperature"]), "ambiguous"));
+    Check("hwinfo: unknown reading rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Resolve(parsed, ["Nope"]), "list_hwinfo_sensors"));
+    Check("hwinfo: DEAD signature -> clear error", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.DeadSignature, 392, 460, true)), "Shared Memory Support"));
+    Check("hwinfo: unknown signature rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(0x12345678, 392, 460, true)), "signature"));
+    Check("hwinfo: truncated buffer rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 392, 460, true)[..600]), "truncated"));
+    Check("hwinfo: too-small elements rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 200, 460, true)), "not understood"));
+
+    // Live mapping: on a machine without HWiNFO (or shared memory off) the reader must fail soft with a ToolException, never crash.
+    try
+    {
+        var live = FanControl.MCP.Wizard.HwInfoSharedMemory.Read();
+        Check("hwinfo: live shared memory readable", live.Readings.Count > 0, $"{live.Readings.Count} readings (HWiNFO is running)");
+    }
+    catch (Exception e)
+    {
+        Check("hwinfo: no HWiNFO -> clear tool error", e.GetType().Name == "ToolException" && e.Message.Contains("HWiNFO"), e.Message);
+    }
 }
 
 // set_hidden finds items by id first, else by a unique name; a control and its fan sensor often share a name.
