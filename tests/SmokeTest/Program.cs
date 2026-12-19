@@ -148,7 +148,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); ListeningSafetyTests(); TestSeriesTests(); SensorClassifierTests(); HwInfoTests(); MeasurementFileTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); ListeningSafetyTests(); TestSeriesTests(); SensorClassifierTests(); HwInfoTests(); MeasurementFileTests(); UpdateCheckerTests(); }
     if (remote is null)
     {
         // Without HWiNFO the tool answers with a clear error instead of failing the session; with HWiNFO it lists readings.
@@ -899,6 +899,43 @@ void MeasurementFileTests()
 }
 
 // set_hidden finds items by id first, else by a unique name; a control and its fan sensor often share a name.
+// Update check: GitHub's latest release compared with the running version, announced once per version, never throws.
+void UpdateCheckerTests()
+{
+    static string Json(string tag) => new JsonObject { ["tag_name"] = tag, ["html_url"] = $"https://github.com/huelsevoort/fancontrol-mcp/releases/tag/{tag}", ["published_at"] = "2026-12-19T10:00:00Z" }.ToJsonString();
+    Check("update: tags parsed", FanControl.MCP.UpdateChecker.ParseTag("v1.2.0") == new Version(1, 2, 0) && FanControl.MCP.UpdateChecker.ParseTag("1.3") == new Version(1, 3, 0)
+        && FanControl.MCP.UpdateChecker.ParseTag("v2.0.1-beta") == new Version(2, 0, 1) && FanControl.MCP.UpdateChecker.ParseTag("latest") is null);
+    var dir = Path.Combine(Path.GetTempPath(), "fancontrol-mcp-smoketest-upd-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var announced = new List<string>(); var logs = new List<string>();
+        var tag = "v1.3.0";
+        FanControl.MCP.UpdateChecker Make() => new(new Version(1, 2, 0, 0), dir, logs.Add, r => announced.Add(r.Tag), _ => Task.FromResult(Json(tag)));
+        var u = Make();
+        Check("update: nothing known before the first check", u.ToJson()["updateAvailable"]!.GetValue<bool>() == false && u.InstructionsNote() is null && u.ToJson()["note"] is not null);
+        var newer = u.CheckAsync().Result;
+        var j = u.ToJson();
+        Check("update: newer release found and announced", newer?.Version == new Version(1, 3, 0) && announced.SequenceEqual(["v1.3.0"]) && j["updateAvailable"]!.GetValue<bool>()
+            && j["latest"]!.ToString() == "1.3.0" && j["current"]!.ToString() == "1.2.0" && u.InstructionsNote()!.Contains("1.3.0") && logs.Any(l => l.Contains("Update available")), j.ToJsonString());
+        u.CheckAsync().Wait(); Make().CheckAsync().Wait();
+        Check("update: same version announced only once, also after a restart", announced.Count == 1, string.Join(",", announced));
+        tag = "v1.4.0"; Make().CheckAsync().Wait();
+        Check("update: a later version is announced again", announced.SequenceEqual(["v1.3.0", "v1.4.0"]), string.Join(",", announced));
+        tag = "v1.2.0"; var same = Make(); same.CheckAsync().Wait();
+        Check("update: running the latest version -> no notice", same.ToJson()["updateAvailable"]!.GetValue<bool>() == false && same.InstructionsNote() is null && announced.Count == 2);
+        var failing = new FanControl.MCP.UpdateChecker(new Version(1, 2, 0), dir, logs.Add, null, _ => throw new HttpRequestException("offline"));
+        var bad = new FanControl.MCP.UpdateChecker(new Version(1, 2, 0), dir, logs.Add, null, _ => Task.FromResult("{\"message\":\"Not Found\"}"));
+        Check("update: offline or odd answers reported, never thrown", failing.CheckAsync().Result is null && failing.ToJson()["error"]!.ToString().Contains("offline")
+            && bad.CheckAsync().Result is null && bad.ToJson()["error"] is not null, failing.ToJson().ToJsonString() + bad.ToJson().ToJsonString());
+        var evil = FanControl.MCP.UpdateChecker.Parse(new JsonObject { ["tag_name"] = "v9.9.9", ["html_url"] = "https://evil.example/x" }.ToJsonString());
+        Check("update: release link only ever points at the plugin's GitHub releases", evil.Url == "https://github.com/huelsevoort/fancontrol-mcp/releases/latest", evil.Url);
+        var throwing = new FanControl.MCP.UpdateChecker(new Version(1, 0, 0), null, logs.Add, _ => throw new InvalidOperationException("no desktop"), _ => Task.FromResult(Json("v1.3.0")));
+        Check("update: failing notification only logged", throwing.CheckAsync().Result is not null && logs.Any(l => l.Contains("no desktop")));
+    }
+    finally { try { Directory.Delete(dir, true); } catch { } }
+}
+
 void HiddenPickTests()
 {
     IReadOnlyList<(string Kind, string Id, IReadOnlyList<string> Names)> items =

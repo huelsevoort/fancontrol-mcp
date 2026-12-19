@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using FanControl.MCP.Engine;
 using FanControl.MCP.Mcp;
 using FanControl.MCP.Wizard;
@@ -13,6 +14,8 @@ namespace FanControl.MCP;
 public sealed class McpPlugin : IPlugin3, IEngineProvider
 {
     private readonly IPluginLogger? _logger;
+    private readonly IPluginDialog? _dialog;
+    private UpdateChecker? _updates;
     private readonly object _sync = new();
     private PluginSettings? _settings;
     private List<VirtualSensor> _virtualSensors = [];
@@ -31,6 +34,13 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
         _logger = logger;
     }
 
+    /// <summary>Desktop app: FanControl also injects its message dialog (used for the update notice when Windows notifications fail).</summary>
+    public McpPlugin(IPluginLogger logger, IPluginDialog dialog)
+    {
+        _logger = logger;
+        _dialog = dialog;
+    }
+
     /// <summary>Used by tests and by FanControl versions that do not inject a logger.</summary>
     public McpPlugin()
     {
@@ -45,11 +55,21 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
 
     public string Mode => EngineLocator.GetWpfApplication() is null ? "service" : "desktop";
 
+    JsonObject? IEngineProvider.UpdateStatus => _updates?.ToJson();
+
     public void Initialize()
     {
         var dir = Path.GetDirectoryName(typeof(McpPlugin).Assembly.Location) ?? AppContext.BaseDirectory;
         _settings = PluginSettings.Load(dir, Log);
         _virtualSensors = Enumerable.Range(1, _settings.VirtualSensorCount).Select(i => new VirtualSensor(i)).ToList();
+        if (_settings.CheckForUpdates && _updates is null)
+        {
+            var current = typeof(McpPlugin).Assembly.GetName().Version ?? new Version(0, 0, 0);
+            _updates = new UpdateChecker(current, dir, Log, r => DesktopNotice.Show(
+                "FanControl MCP " + r.Version.ToString(3),
+                $"A new version of the FanControl MCP plugin is available (installed: {current.ToString(3)}).",
+                r.Url, _dialog, Mode == "desktop", Log));
+        }
     }
 
     public void Load(IPluginSensorsContainer container)
@@ -58,6 +78,7 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
         container.TempSensors.AddRange(_virtualSensors);
         _loaded = true;
         StartServer();
+        _updates?.Start(UpdateChecker.FirstCheckDelay);
     }
 
     public void Update()
@@ -138,8 +159,9 @@ public sealed class McpPlugin : IPlugin3, IEngineProvider
                 wizard = new WizardContext(new SystemProfile(dir), new MeasurementRecorder(() => ((IEngineProvider)this).TryGetEngine(out _), Log,
                     Path.Combine(dir, MeasurementFile.FolderName))) { Log = Log };
                 var tools = FanControlTools.Create(this, _settings, _virtualSensors).Concat(WizardTools.Create(this, _settings, wizard));
+                var updates = _updates;
                 var protocol = new McpProtocol(tools, "fancontrol-mcp", version, FanControlTools.Instructions, Log,
-                    TuningSkill.Resources.Append(WizardTools.UiResource), TuningSkill.Prompts);
+                    TuningSkill.Resources.Append(WizardTools.UiResource), TuningSkill.Prompts) { InstructionsNote = () => updates?.InstructionsNote() };
                 server = new HttpServer(_settings.BindAddress, _settings.Port, _settings.AuthToken, protocol, Log);
                 server.Start();
                 _wizard = wizard;

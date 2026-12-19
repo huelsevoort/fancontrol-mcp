@@ -28,6 +28,9 @@ internal sealed class PluginSettings
     /// <summary>Number of virtual temperature sensors the plugin adds to FanControl.</summary>
     public int VirtualSensorCount { get; set; } = 4;
 
+    /// <summary>Look up the newest release on GitHub once a day and tell the user (log, desktop notification, get_status). Downloads nothing.</summary>
+    public bool CheckForUpdates { get; set; } = true;
+
     [JsonIgnore]
     public string? LoadedFrom { get; private set; }
 

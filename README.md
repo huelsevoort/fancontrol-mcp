@@ -29,7 +29,7 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
   optionally any [HWiNFO](#hwinfo-optional) reading (power, effective clocks, voltages, SSD/RAM temperatures)
 - Every change is applied in memory first, with restore points; nothing is written to your config until you agree
 - Local only: binds to `127.0.0.1`, checks `Origin`, optional bearer token, optional read-only mode
-- Tested with FanControl **V289** (.NET 10, desktop app) on Windows 11; the Windows service mode was last tested on V288
+- Tested with FanControl **V289** (.NET 10) on Windows 11, desktop app and Windows service
 
 > **Status:** early release. The engine access uses FanControl internals (see [How it works](#how-it-works)); a FanControl update can
 > break those tools until the plugin is rebuilt. FanControl itself keeps running either way.
@@ -273,6 +273,21 @@ so an assistant can trigger a boost without touching your configuration. This us
 | `allowWrite` | `true` | `false` = read-only, all changing tools are rejected |
 | `minimumManualPercent` | `0` | safety floor for manual speeds and minimum % |
 | `virtualSensorCount` | `4` | number of virtual sensors (0–16) |
+| `checkForUpdates` | `true` | look up the newest release on GitHub once a day (see below) |
+
+### Update notice
+
+About a minute after FanControl starts, and then once a day, the plugin asks GitHub's public API for the newest release
+(`api.github.com/repos/huelsevoort/fancontrol-mcp/releases/latest`; the request carries only the plugin version as User-Agent).
+It never downloads or installs anything. When a newer version exists:
+
+- `get_status` shows it under `update`, and the MCP instructions mention it, so your AI client can tell you;
+- FanControl's `log.txt` gets one line per new version;
+- in the desktop app, a Windows notification appears once per new version (click it to open the release page); if Windows
+  notifications are not available, FanControl shows the notice in its own dialog. The Windows service has no desktop, so there
+  only `get_status`, the instructions and the log carry it.
+
+Set `"checkForUpdates": false` to turn it off.
 
 ## How it works
 

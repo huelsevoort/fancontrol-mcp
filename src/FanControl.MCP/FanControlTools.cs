@@ -9,6 +9,8 @@ internal interface IEngineProvider
 {
     EngineBridge? TryGetEngine(out string reason);
     string Mode { get; }
+    /// <summary>Update check result for get_status; null when update checks are off.</summary>
+    JsonObject? UpdateStatus => null;
 }
 
 /// <summary>Definitions of all MCP tools offered by the plugin.</summary>
@@ -181,7 +183,7 @@ internal static class FanControlTools
         return
         [
             new McpTool("get_status", "Plugin status",
-                "Status of the FanControl MCP plugin: version, run mode (desktop app or Windows service), whether FanControl's engine is reachable, current configuration, write permission.",
+                "Status of the FanControl MCP plugin: version, run mode (desktop app or Windows service), whether FanControl's engine is reachable, current configuration, write permission, and whether a newer plugin release exists (update).",
                 Schema.Object(), ReadOnly: true,
                 _ =>
                 {
@@ -193,6 +195,7 @@ internal static class FanControlTools
                         ["allowWrite"] = settings.AllowWrite,
                         ["minimumManualPercent"] = settings.MinimumManualPercent,
                         ["virtualSensors"] = VirtualJson(),
+                        ["update"] = engines.UpdateStatus ?? new JsonObject { ["disabled"] = "checkForUpdates is false in FanControl.MCP.json" },
                     };
                     var engine = engines.TryGetEngine(out var reason);
                     if (engine is null) { o["engineAttached"] = false; o["engineError"] = reason; }

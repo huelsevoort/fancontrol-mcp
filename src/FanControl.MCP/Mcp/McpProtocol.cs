@@ -150,6 +150,9 @@ internal sealed class McpProtocol
         _log = log;
     }
 
+    /// <summary>Optional text appended to the instructions at initialize time (e.g. an update notice).</summary>
+    public Func<string?>? InstructionsNote { get; init; }
+
     public IReadOnlyCollection<McpTool> Tools => _tools.Values;
 
     /// <summary>
@@ -282,7 +285,7 @@ internal sealed class McpProtocol
                 ["title"] = "FanControl",
                 ["version"] = _serverVersion,
             },
-            ["instructions"] = _instructions,
+            ["instructions"] = InstructionsNote?.Invoke() is { Length: > 0 } note ? _instructions + "\n\n" + note : _instructions,
         };
     }
 
