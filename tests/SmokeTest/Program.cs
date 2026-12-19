@@ -744,6 +744,16 @@ void PlanApplyTests()
         assigns["/lpc/nct6796d/control/4"]["offset"]?.GetValue<int>() == 0 && assigns["/lpc/nct6796d/control/0"]["offset"]?.GetValue<int>() == 5,
         string.Join(", ", assigns.Values.Select(a => $"{a["controlName"]} {a["offset"]}")));
 
+    // Zero-RPM goal ("silent"): fans may stop at idle, but the exhaust offset must not take the rear fan below its stall value
+    // whenever the curve runs it, so the intakes carry the positive pressure instead.
+    var silent = profile.DeepClone().AsObject();
+    silent["goal"] = new JsonObject { ["primary"] = "silent" };
+    var silentAssigns = FanControl.MCP.Wizard.BaselinePlanner.Plan(silent, detection)["actions"]!.AsArray().OfType<JsonObject>()
+        .Where(a => a["type"]?.ToString() == "assign").ToDictionary(a => a["controlId"]!.ToString());
+    Check("plan #4 silent: exhaust not slowed below its stall value",
+        silentAssigns["/lpc/nct6796d/control/4"]["offset"]?.GetValue<int>() == 0 && silentAssigns["/lpc/nct6796d/control/0"]["offset"]?.GetValue<int>() == 5,
+        string.Join(", ", silentAssigns.Values.Select(a => $"{a["controlName"]} {a["offset"]}")));
+
     // Every fan's lowest output (curve floor + offset, or its minimum) stays above its stall value.
     foreach (var (id, a) in assigns)
     {

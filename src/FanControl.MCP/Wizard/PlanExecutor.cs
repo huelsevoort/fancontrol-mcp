@@ -7,7 +7,9 @@ namespace FanControl.MCP.Wizard;
 /// <summary>Applies a plan from <see cref="BaselinePlanner"/>: creates a restore point, then executes actions in order.</summary>
 internal static class PlanExecutor
 {
-    public static JsonObject Apply(EngineBridge bridge, JsonObject plan, Func<int, string?> safetyFloorViolation)
+    /// <param name="safetyFloor">The plugin's configured minimum manual speed. A planned minimum above 0 but below it is
+    /// raised to it, so the fan still gets its curve (before, the whole assignment was refused).</param>
+    public static JsonObject Apply(EngineBridge bridge, JsonObject plan, int safetyFloor = 0)
     {
         var restorePoint = bridge.CreateRestorePoint($"before baseline '{plan["goal"]}'");
         var refs = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -89,7 +91,12 @@ internal static class PlanExecutor
                         var control = action["controlId"]!.ToString();
                         var tuning = Tuning(action);
                         var min = tuning.MinimumPercent ?? 0;
-                        if (safetyFloorViolation(min) is { } violation) throw new ToolException(violation);
+                        if (min > 0 && min < safetyFloor)
+                        {
+                            log.Add($"'{action["controlName"]}': minimum {min} % raised to the configured safety floor of {safetyFloor} %");
+                            min = safetyFloor;
+                            tuning = tuning with { MinimumPercent = safetyFloor };
+                        }
                         bridge.SetAutomatic(control, action["curve"]!.ToString());
                         bridge.UpdateControlTuning(control, tuning);
                         log.Add($"'{action["controlName"]}' -> '{action["curve"]}' (min {min} %, offset {tuning.Offset}, step up/down {tuning.StepUp}/{tuning.StepDown})");

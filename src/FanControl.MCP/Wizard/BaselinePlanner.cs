@@ -188,7 +188,7 @@ internal static class BaselinePlanner
                 // Slow the exhausts down, unless that takes one below its stall floor: then speed the intakes up instead.
                 if (intakes >= exhausts)
                 {
-                    if (allowZero || caseFans.Where(f => f.Direction == "exhaust").All(f => floorByControl[f.ControlId] <= floor - 5)) exhaustOffset = -5;
+                    if (caseFans.Where(f => f.Direction == "exhaust").All(f => floorByControl[f.ControlId] <= floor - 5)) exhaustOffset = -5;
                     else intakeOffset = 5;
                 }
                 else { intakeOffset = 5; warnings.Add(S($"More exhaust ({exhausts}) than intake ({intakes}) fans: negative pressure pulls dust through unfiltered gaps. Intakes run 5 % faster to compensate; consider flipping a fan to intake.", $"Mehr Auslass- ({exhausts}) als Einlasslüfter ({intakes}): Unterdruck zieht Staub durch ungefilterte Spalten. Die Einlässe laufen zum Ausgleich 5 % schneller; erwäge, einen Lüfter auf Einlass zu drehen.")); }
@@ -210,7 +210,9 @@ internal static class BaselinePlanner
                 var offset = f.Direction == "intake" ? intakeOffset : f.Direction == "exhaust" ? exhaustOffset : 0;
                 var fanFloor = floorByControl[f.ControlId];
                 // A negative pressure offset applies at the bottom of the curve too: never let it take a fan below its stall floor.
-                if (!allowZero && offset < 0) offset = Math.Min(0, Math.Max(offset, fanFloor - floor));
+                // Also with zero-RPM (allowZero): there the fan may stop at idle, but whenever the curve runs it, it must not
+                // sit between 0 and its stop value, where it stalls or clicks.
+                if (offset < 0) offset = Math.Min(0, Math.Max(offset, fanFloor - floor));
                 Assign(actions, f, "MCP Case", t, allowZero ? 0 : Math.Min(Math.Max(floor - 5, fanFloor), floor + offset), offset);
             }
             summary.Add(S($"Case fans: {(allowZero ? "may stop at idle" : $"{floor} % floor")}, reach 100 % around {caseN + 10:0} °C of the hotter component.", $"Gehäuselüfter: {(allowZero ? "dürfen im Leerlauf stehen" : $"Untergrenze {floor} %")}, 100 % bei etwa {caseN + 10:0} °C des wärmeren Bauteils."));
