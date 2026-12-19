@@ -1201,7 +1201,7 @@ void ListeningSafetyTests()
     {
         var c = new FanControl.MCP.Wizard.WizardContext(new FanControl.MCP.Wizard.SystemProfile(profile.DeepClone().AsObject()), new FanControl.MCP.Wizard.MeasurementRecorder(() => null, _ => { })) { Log = logs.Add };
         var e = new FakeListeningEngine();
-        e.State["c/cpu"] = (true, false, 0);
+        e.State["c/cpu"] = (true, false, 50); // automatic, with a stored manual value the test must not leave changed
         e.State["c/front"] = (true, false, 0);
         return (c, e);
     }
@@ -1213,7 +1213,7 @@ void ListeningSafetyTests()
     var first = Run(ctx, eng, "start", "c/cpu");
     Check("listening safety: start sets first speed", first["status"]?.ToString() == "waiting_for_rating" && eng.State["c/cpu"] == (true, true, 30), $"{first} {eng.State["c/cpu"]}");
     var cancelled = Run(ctx, eng, "cancel");
-    Check("listening safety: cancel restores the control", eng.State["c/cpu"].Manual == false && ctx.Listening is null && cancelled["restored"]?.GetValue<bool>() == true, eng.State["c/cpu"].ToString());
+    Check("listening safety: cancel restores the control and its stored manual %", eng.State["c/cpu"] == (true, false, 50) && ctx.Listening is null && cancelled["restored"]?.GetValue<bool>() == true, eng.State["c/cpu"].ToString());
 
     // previous state is restored exactly (disabled, manual 55 %), other controls untouched
     (ctx, eng) = Setup();
@@ -1221,7 +1221,7 @@ void ListeningSafetyTests()
     Run(ctx, eng, "start", "c/front");
     Run(ctx, eng, "answer", rating: "acceptable");
     Run(ctx, eng, "cancel");
-    Check("listening safety: previous manual % and disabled state restored", eng.State["c/front"] == (false, true, 55) && eng.State["c/cpu"] == (true, false, 0), eng.State["c/front"].ToString());
+    Check("listening safety: previous manual % and disabled state restored", eng.State["c/front"] == (false, true, 55) && eng.State["c/cpu"] == (true, false, 50), eng.State["c/front"].ToString());
 
     // error while stepping: control restored, session cleared, error surfaced
     (ctx, eng) = Setup();
@@ -1536,10 +1536,10 @@ sealed class FakeListeningEngine : FanControl.MCP.Wizard.IListeningEngine
         if (FailRestore && State[controlId].Manual) throw new InvalidOperationException("restore failure");
         State[controlId] = (true, true, percent);
     }
-    public void SetAutomatic(string controlId)
+    public void SetAutomatic(string controlId, int? manualPercent = null)
     {
         if (FailRestore) throw new InvalidOperationException("restore failure");
-        State[controlId] = (State[controlId].Enabled, false, State[controlId].Pct);
+        State[controlId] = (State[controlId].Enabled, false, manualPercent ?? State[controlId].Pct);
     }
     public void SetEnabled(string controlId, bool enabled) => State[controlId] = (enabled, State[controlId].Manual, State[controlId].Pct);
     public string? CreateRestorePoint(string label) => "rp-test";

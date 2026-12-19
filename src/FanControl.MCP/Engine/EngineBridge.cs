@@ -143,7 +143,8 @@ internal sealed class EngineBridge
         });
     }
 
-    public JsonObject SetAutomatic(string controlRef, string? fanCurve)
+    /// <summary>Hands the control to its fan curve; <paramref name="manualPercent"/> also sets the stored (inactive) manual value.</summary>
+    public JsonObject SetAutomatic(string controlRef, string? fanCurve, int? manualPercent = null)
     {
         IFanCurveId? curveId = null;
         if (!string.IsNullOrWhiteSpace(fanCurve))
@@ -159,6 +160,7 @@ internal sealed class EngineBridge
         {
             cfg.Enable = true;
             cfg.ManualControl = false;
+            if (manualPercent is { } p) cfg.ManualControlValue = Math.Clamp(p, 0, 100);
             if (curveId is not null) cfg.SelectedFanCurve = curveId;
         });
     }

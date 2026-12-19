@@ -10,7 +10,8 @@ internal interface IListeningEngine
     JsonArray Controls();
     JsonArray Temperatures();
     void SetManual(string controlId, int percent);
-    void SetAutomatic(string controlId);
+    /// <summary>Back to the fan curve; <paramref name="manualPercent"/> restores the stored manual value in the same update.</summary>
+    void SetAutomatic(string controlId, int? manualPercent = null);
     void SetEnabled(string controlId, bool enabled);
     /// <summary>Extra safety net for a manual undo; the test itself never depends on it.</summary>
     string? CreateRestorePoint(string label);
@@ -21,7 +22,7 @@ internal sealed class BridgeListeningEngine(EngineBridge e) : IListeningEngine
     public JsonArray Controls() => e.Controls(true);
     public JsonArray Temperatures() => e.Temperatures(true);
     public void SetManual(string controlId, int percent) => e.SetManual(controlId, percent);
-    public void SetAutomatic(string controlId) => e.SetAutomatic(controlId, null);
+    public void SetAutomatic(string controlId, int? manualPercent = null) => e.SetAutomatic(controlId, null, manualPercent);
     public void SetEnabled(string controlId, bool enabled) => e.SetEnabled(controlId, enabled);
     public string? CreateRestorePoint(string label) => e.CreateRestorePoint(label)["id"]?.ToString();
 }
@@ -146,7 +147,7 @@ internal static class ListeningTest
         try
         {
             if (s.Previous.Manual) s.Engine.SetManual(s.ControlId, s.Previous.ManualPercent);
-            else s.Engine.SetAutomatic(s.ControlId);
+            else s.Engine.SetAutomatic(s.ControlId, s.Previous.ManualPercent); // the test overwrote the stored manual value
             if (!s.Previous.Enabled) s.Engine.SetEnabled(s.ControlId, false);
         }
         catch (Exception e)
