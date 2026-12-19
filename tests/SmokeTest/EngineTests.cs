@@ -141,6 +141,9 @@ static class EngineTests
             order.Contains("below load_temperature") && speeds.Contains("idle_speed") && hyst.Contains("hysteresis") && badCreate.Contains("below load_temperature")
             && Curve("Bad trigger") is null && ((IConfigured<ITriggerFanCurveConfig>)Curve("Burst")!).Config.IdleTemperature == 45,
             string.Join(" | ", order, speeds, hyst, badCreate));
+        var ambiguous = Error(() => EngineBridge.ResolveCurveName(["CPU", "cpu", "RAM"], "Cpu"));
+        check("mix curve: names differing only in case resolved exactly or refused clearly",
+            EngineBridge.ResolveCurveName(["CPU", "cpu"], "cpu") == "cpu" && EngineBridge.ResolveCurveName(["CPU", "RAM"], "ram") == "RAM" && ambiguous.Contains("differ only in case"), ambiguous);
         var trigOnGraph = Error(() => bridge.UpdateFanCurve("CPU", new FanCurveChange { LoadSpeed = 50 }));
         check("graph curve: trigger/mix fields refused", trigOnGraph.Contains("idle/load"), trigOnGraph);
 

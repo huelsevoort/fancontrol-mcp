@@ -320,17 +320,32 @@ internal sealed class EngineBridge
         {
             var all = _engine.FanCurves.Cast<object>().ToList();
             return (all.OfType<IFanCurveId>().Select(c => c.Name).ToList(),
+                    // Curves whose names differ only in case (possible in FanControl's UI) share one entry with
+                    // the inputs of both, so the cycle check stays on the safe side.
                     all.Where(c => c is IConfigured<IMixFanCurveConfig>)
-                       .ToDictionary(c => ((IFanCurveId)c).Name, c => ((IConfigured<IMixFanCurveConfig>)c).Config.SelectedFanCurves?.Select(m => m.Name).ToList() ?? [], StringComparer.OrdinalIgnoreCase));
+                       .GroupBy(c => ((IFanCurveId)c).Name, StringComparer.OrdinalIgnoreCase)
+                       .ToDictionary(g => g.Key, g => g.SelectMany(c => ((IConfigured<IMixFanCurveConfig>)c).Config.SelectedFanCurves?.Select(m => m.Name) ?? []).ToList(), StringComparer.OrdinalIgnoreCase));
         });
-        var resolved = refs.Select(r => names.FirstOrDefault(n => string.Equals(n, r, StringComparison.OrdinalIgnoreCase))
-                                         ?? throw new ToolException($"Fan curve '{r}' not found. Available: {string.Join(", ", names)}")).ToList();
+        var resolved = refs.Select(r => ResolveCurveName(names, r)).ToList();
         if (resolved.Any(n => string.Equals(n, mixName, StringComparison.OrdinalIgnoreCase)))
             throw new ToolException($"A mix curve cannot include itself ('{mixName}').");
         inputs[mixName] = resolved;
         if (FindMixCycle(mixName, inputs) is { } cycle)
             throw new ToolException($"This would create a cycle of mix curves: {string.Join(" -> ", cycle)}.");
         return resolved;
+    }
+
+    /// <summary>The exact name of an existing curve: an exact match first, else the only one that matches ignoring case.</summary>
+    internal static string ResolveCurveName(IReadOnlyList<string> names, string reference)
+    {
+        if (names.FirstOrDefault(n => string.Equals(n, reference, StringComparison.Ordinal)) is { } exact) return exact;
+        var matches = names.Where(n => string.Equals(n, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+        return matches.Count switch
+        {
+            1 => matches[0],
+            0 => throw new ToolException($"Fan curve '{reference}' not found. Available: {string.Join(", ", names)}"),
+            _ => throw new ToolException($"'{reference}' matches several fan curves that differ only in case ({string.Join(", ", matches.Select(m => $"'{m}'"))}); give the exact name or rename one in FanControl."),
+        };
     }
 
     /// <summary>A path start -> ... -> start through mix curve inputs, or null if there is none.</summary>
