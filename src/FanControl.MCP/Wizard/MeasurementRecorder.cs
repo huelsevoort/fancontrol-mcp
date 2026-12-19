@@ -215,6 +215,8 @@ internal sealed class MeasurementRecorder : IDisposable
             if (keys.GpuTemp is not null && temps.GetValueOrDefault(keys.GpuTemp) is { } gt) values["gpu_temp_c"] = gt;
             foreach (var (id, name) in keys.Temps)
                 if (temps.GetValueOrDefault(id) is { } tv) values[$"temp {name}"] = tv;
+            // The guard only needs CPU/GPU temperature: check it before the optional sources, so a failing one can never skip it.
+            CheckGuard(bridge, values);
 
             var fans = bridge.Fans(true).OfType<JsonObject>().ToDictionary(f => f["id"]!.ToString(), f => Num(f["value"]), StringComparer.OrdinalIgnoreCase);
             foreach (var (id, name) in keys.Fans)
@@ -251,7 +253,6 @@ internal sealed class MeasurementRecorder : IDisposable
                 _samples.Add(new Sample(DateTime.Now, phase, values, throttle));
                 if (_samples.Count > MaxSamples) _samples.RemoveAt(0);
             }
-            CheckGuard(bridge, values);
         }
         catch (Exception e)
         {
@@ -286,17 +287,26 @@ internal sealed class MeasurementRecorder : IDisposable
 
     private void ReadHwInfo(Keys keys, Dictionary<string, double> values)
     {
+        var error = CollectHwInfo(HwInfoSharedMemory.Read, keys.HwInfo, values);
+        // HWiNFO closed or its free 12-hour shared memory window ended: keep measuring everything else, say so once.
+        if (error is not null && !_hwinfoFailing) { _hwinfoFailing = true; AddEvent("hwinfo", error); }
+        else if (error is null && _hwinfoFailing) { _hwinfoFailing = false; AddEvent("hwinfo", "HWiNFO readings available again."); }
+    }
+
+    /// <summary>Adds the selected HWiNFO readings to <paramref name="values"/>; never throws, returns the error text instead.</summary>
+    internal static string? CollectHwInfo(Func<HwInfoSharedMemory.Snapshot> read, IReadOnlyList<(string Id, string Name)> wanted, Dictionary<string, double> values)
+    {
         try
         {
-            var byId = HwInfoSharedMemory.Read().Readings.ToDictionary(r => r.Id, r => r.Value, StringComparer.OrdinalIgnoreCase);
-            foreach (var (id, name) in keys.HwInfo)
+            var byId = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in read().Readings) byId.TryAdd(r.Id, r.Value); // first wins if HWiNFO ever repeats an id
+            foreach (var (id, name) in wanted)
                 if (byId.TryGetValue(id, out var v) && double.IsFinite(v)) values[$"hwinfo {name}"] = v;
-            if (_hwinfoFailing) { _hwinfoFailing = false; AddEvent("hwinfo", "HWiNFO readings available again."); }
+            return null;
         }
-        catch (ToolException e)
+        catch (Exception e)
         {
-            // HWiNFO closed or its free 12-hour shared memory window ended: keep measuring everything else, say so once.
-            if (!_hwinfoFailing) { _hwinfoFailing = true; AddEvent("hwinfo", e.Message); }
+            return e is ToolException ? e.Message : $"HWiNFO readings failed: {e.Message}";
         }
     }
 

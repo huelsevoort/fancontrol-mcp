@@ -612,6 +612,47 @@ void HwInfoTests()
     Check("hwinfo: truncated buffer rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 392, 460, true)[..600]), "truncated"));
     Check("hwinfo: too-small elements rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 200, 460, true)), "not understood"));
 
+    // Hostile headers: huge counts/sizes must not overflow into a crash, only into a clear tool error.
+    byte[] Patched(Action<byte[]> patch)
+    {
+        var b = Buffer(FanControl.MCP.Wizard.HwInfoSharedMemory.Signature, 392, 460, true);
+        patch(b);
+        return b;
+    }
+    void Put(byte[] b, int o, uint v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(o), v);
+    Check("hwinfo: huge sensor count rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b => Put(b, 28, 0xFFFFFFFF))), "truncated"));
+    Check("hwinfo: huge size and count rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b => { Put(b, 36, 0xFFFFFFFF); Put(b, 40, 0xFFFFFFFF); })), "truncated"));
+    Check("hwinfo: huge offset rejected", Throws(() => FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b => Put(b, 32, 0xFFFFFF00))), "truncated"));
+
+    // Out-of-range sensor index: parsed with a placeholder sensor, not a crash.
+    var orphan = FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b => { Put(b, 48 + 2 * 392 + 4, 99); Put(b, 48 + 2 * 392 + 460 + 4, 99); }));
+    Check("hwinfo: out-of-range sensor index tolerated", orphan.Readings.Count == 5 && orphan.Readings[0].Sensor == "sensor 99");
+
+    // NaN/Infinity: list_hwinfo_sensors must still produce valid JSON.
+    var nan = FanControl.MCP.Wizard.HwInfoSharedMemory.Parse(Patched(b =>
+    {
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(b.AsSpan(48 + 2 * 392 + 284), double.NaN);
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(b.AsSpan(48 + 2 * 392 + 300), double.PositiveInfinity);
+    }));
+    var nanJson = nan.Readings[0].ToJson();
+    string? nanText = null;
+    try { nanText = new JsonObject { ["readings"] = new JsonArray(nanJson) }.ToJsonString(); } catch { }
+    Check("hwinfo: NaN/Infinity become null", nanJson["value"] is null && nanJson["max"] is null && nanJson["min"] is not null && nanText is not null, nanText ?? "serialization failed");
+
+    // Recording never throws: duplicate ids (first wins) and unexpected reader exceptions come back as an error text.
+    var dupSnap = new FanControl.MCP.Wizard.HwInfoSharedMemory.Snapshot(2, 1, null,
+    [
+        new("hwinfo/0/0/1", "power", "sensor 7", "A", "W", 10, 0, 0, 0),
+        new("HWINFO/0/0/1", "power", "sensor 8", "B", "W", 20, 0, 0, 0),
+        new("hwinfo/0/0/2", "power", "sensor 8", "C", "W", double.NaN, 0, 0, 0),
+    ]);
+    var vals = new Dictionary<string, double>();
+    var err = FanControl.MCP.Wizard.MeasurementRecorder.CollectHwInfo(() => dupSnap, [("hwinfo/0/0/1", "A [W]"), ("hwinfo/0/0/2", "C [W]")], vals);
+    Check("hwinfo: duplicate ids recorded without error", err is null && vals.Count == 1 && vals["hwinfo A [W]"] == 10, err ?? string.Join(",", vals));
+    vals.Clear();
+    err = FanControl.MCP.Wizard.MeasurementRecorder.CollectHwInfo(() => throw new InvalidOperationException("torn copy"), [("hwinfo/0/0/1", "A [W]")], vals);
+    Check("hwinfo: unexpected reader exception caught", err is not null && err.Contains("torn copy") && vals.Count == 0, err ?? "");
+
     // Live mapping: on a machine without HWiNFO (or shared memory off) the reader must fail soft with a ToolException, never crash.
     try
     {

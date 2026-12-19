@@ -38,8 +38,11 @@ internal static class HwInfoSharedMemory
         public JsonObject ToJson() => new()
         {
             ["id"] = Id, ["type"] = Type, ["sensor"] = Sensor, ["label"] = Label, ["unit"] = Unit,
-            ["value"] = Math.Round(Value, 3), ["min"] = Math.Round(Min, 3), ["max"] = Math.Round(Max, 3),
+            ["value"] = Num(Value), ["min"] = Num(Min), ["max"] = Num(Max),
         };
+
+        // NaN/Infinity are not valid JSON numbers: report them as null.
+        private static JsonNode? Num(double v) => double.IsFinite(v) ? JsonValue.Create(Math.Round(v, 3)) : null;
     }
 
     public sealed record Snapshot(uint Version, uint Revision, DateTime? PollTime, IReadOnlyList<Reading> Readings);
@@ -75,7 +78,7 @@ internal static class HwInfoSharedMemory
         {
             throw new ToolException(@"Access to HWiNFO shared memory (Global\HWiNFO_SENS_SM2) was denied.");
         }
-        catch (IOException e)
+        catch (Exception e) when (e is not ToolException)
         {
             throw new ToolException("HWiNFO shared memory could not be read: " + e.Message);
         }
@@ -88,19 +91,32 @@ internal static class HwInfoSharedMemory
         var header = new byte[HeaderSize];
         view.ReadArray(0, header, 0, HeaderSize);
         // Only copy as far as the header says the data goes (the view is rounded up to whole pages).
-        long end = HeaderSize;
+        // ulong cannot overflow here (u32 + u32 * u32 < 2^64); Parse rejects whatever does not fit.
+        ulong end = HeaderSize;
         if (BinaryPrimitives.ReadUInt32LittleEndian(header) == Signature)
         {
-            end = Math.Max(end, (long)U32(header, 20) + (long)U32(header, 24) * U32(header, 28));
-            end = Math.Max(end, (long)U32(header, 32) + (long)U32(header, 36) * U32(header, 40));
+            end = Math.Max(end, U32(header, 20) + (ulong)U32(header, 24) * U32(header, 28));
+            end = Math.Max(end, U32(header, 32) + (ulong)U32(header, 36) * U32(header, 40));
         }
-        var buffer = new byte[Math.Min(end, view.Capacity)];
+        var buffer = new byte[(int)Math.Min(end, (ulong)Math.Min(view.Capacity, Array.MaxLength))];
         view.ReadArray(0, buffer, 0, buffer.Length);
         return buffer;
     }
 
     /// <summary>Parses a copy of the shared memory. Public for tests with a synthetic buffer.</summary>
     public static Snapshot Parse(ReadOnlySpan<byte> b)
+    {
+        try
+        {
+            return ParseCore(b);
+        }
+        catch (Exception e) when (e is not ToolException)
+        {
+            throw new ToolException("HWiNFO shared memory could not be parsed: " + e.Message);
+        }
+    }
+
+    private static Snapshot ParseCore(ReadOnlySpan<byte> b)
     {
         if (b.Length < HeaderSize) throw new ToolException("HWiNFO shared memory is too small.");
         var sig = U32(b, 0);
@@ -115,7 +131,9 @@ internal static class HwInfoSharedMemory
         uint rOff = U32(b, 32), rSize = U32(b, 36), rCount = U32(b, 40);
         if (sSize < SensorBaseSize || rSize < ReadingBaseSize)
             throw new ToolException($"HWiNFO shared memory layout not understood (version {version}.{revision}, element sizes {sSize}/{rSize}).");
-        if ((long)sOff + (long)sSize * sCount > b.Length || (long)rOff + (long)rSize * rCount > b.Length)
+        // Counts are checked by division first, so offset + size * count cannot overflow.
+        if (sCount > b.Length / sSize || rCount > b.Length / rSize
+            || sOff + (ulong)sSize * sCount > (ulong)b.Length || rOff + (ulong)rSize * rCount > (ulong)b.Length)
             throw new ToolException("HWiNFO shared memory is truncated.");
 
         var sensors = new List<(uint Id, uint Inst, string Name)>((int)sCount);
