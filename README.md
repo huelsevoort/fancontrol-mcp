@@ -7,7 +7,7 @@
 |  |-----( @ )-----|  |    ████╗ ████║██╔════╝██╔══██╗   AI-tuned fan curves
 |   \   /  |  \   /   |    ██╔████╔██║██║     ██████╔╝   for FanControl
 |    '-./  |  \.-'    |    ██║╚██╔╝██║██║     ██╔═══╝
-|      '-.___.-'      |    ██║ ╚═╝ ██║╚██████╗██║        v1.1.0 · open source
+|      '-.___.-'      |    ██║ ╚═╝ ██║╚██████╗██║        v1.2.0 · open source
 | o                 o |    ╚═╝     ╚═╝ ╚═════╝╚═╝
 '---------------------'
 ```
@@ -29,14 +29,15 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
   optionally any [HWiNFO](#hwinfo-optional) reading (power, effective clocks, voltages, SSD/RAM temperatures)
 - Every change is applied in memory first, with restore points; nothing is written to your config until you agree
 - Local only: binds to `127.0.0.1`, checks `Origin`, optional bearer token, optional read-only mode
-- Tested with FanControl **V285** (.NET 10) on Windows 11
+- Tested with FanControl **V289** (.NET 10, desktop app) on Windows 11; the Windows service mode was last tested on V288
 
 > **Status:** early release. The engine access uses FanControl internals (see [How it works](#how-it-works)); a FanControl update can
 > break those tools until the plugin is rebuilt. FanControl itself keeps running either way.
 
 ## Quick start
 
-Requirements: FanControl V285+ **.NET 10 edition**, [.NET 10 SDK](https://dotnet.microsoft.com/download) to build.
+Requirements: FanControl **V289+ .NET 10 edition**, [.NET 10 SDK](https://dotnet.microsoft.com/download) to build.
+FanControl V285–V288: use [release 1.1.0](https://github.com/huelsevoort/fancontrol-mcp/releases/tag/v1.1.0); V289 changed an internal type the plugin reads.
 
 > **.NET Framework edition is not supported.** FanControl is also distributed as a .NET Framework 4.8 build. It cannot load
 > this plugin, and the failed load aborts FanControl's whole sensor initialization (no fans, no temperatures). `install.ps1`
@@ -50,6 +51,10 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 The script builds the plugin, copies `FanControl.MCP.dll` into `C:\Program Files (x86)\FanControl\Plugins` (asks for admin rights)
 and restarts FanControl. Options: `-FanControlDir <path>`, `-NoRestart`, `-Uninstall`.
 FanControl's `log.txt` then shows `[FanControl.MCP] MCP server listening on http://127.0.0.1:48620/mcp`.
+
+> **Smart App Control:** the plugin DLL is not code-signed. With Windows *Smart App Control* on, Windows can refuse to load a
+> freshly built or downloaded `FanControl.MCP.dll` (error `0x800711C7`, the plugin is missing from `log.txt`). Smart App Control
+> can only be switched off, not told to trust one file; decide yourself whether you want that.
 
 Then connect your AI client (below) and say *"Set up my fans"* or run the `setup_fan_control` prompt.
 
