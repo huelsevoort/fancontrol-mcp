@@ -25,7 +25,8 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
 - One DLL, no dependencies; works in FanControl's **desktop** and **Windows service** mode
 - **Guided setup wizard**: interviews you about goal, room, case, fan layout, coolers and GPU, then proposes a baseline configuration
 - **Built-in best practices**: research-backed guide (thermal limits, airflow, noise, pumps, FanControl specifics) plus an automatic setup analyzer
-- **Measure, don't guess**: A/B measurements under your real workload, including CPU/GPU clocks, load, power and GPU limit reasons, with a temperature guard that restores the previous settings automatically
+- **Measure, don't guess**: A/B measurements under your real workload, including CPU/GPU clocks, load, power and GPU limit reasons, with a temperature guard that restores the previous settings automatically;
+  optionally any [HWiNFO](#hwinfo-optional) reading (power, effective clocks, voltages, SSD/RAM temperatures)
 - Every change is applied in memory first, with restore points; nothing is written to your config until you agree
 - Local only: binds to `127.0.0.1`, checks `Origin`, optional bearer token, optional read-only mode
 - Tested with FanControl **V285** (.NET 10) on Windows 11
@@ -136,7 +137,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 
 | Area | Tools |
 |---|---|
-| Read | `get_status`, `get_snapshot`, `list_temperatures`, `list_fans`, `list_controls`, `list_fan_curves`, `list_configs`, `list_hardware_sensors`, `detect_hardware` |
+| Read | `get_status`, `get_snapshot`, `list_temperatures`, `list_fans`, `list_controls`, `list_fan_curves`, `list_configs`, `list_hardware_sensors`, `list_hwinfo_sensors`, `detect_hardware` |
 | Control | `set_fan_speed`, `set_fan_automatic`, `set_control_enabled`, `set_hidden`, `set_virtual_sensor` |
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
 | Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
@@ -210,6 +211,25 @@ On large setups `get_snapshot` and `list_fan_curves` return a lot of JSON. They,
   Limit" and the like, hardware sensors whose name ends in "Limit") and reports how many in `omittedLimitSensors`; with a
   `filter` they stay in.
 
+### HWiNFO (optional)
+
+FanControl's backend has no effective clocks, voltages, SSD or RAM temperatures, and GPU clocks/power only via `nvidia-smi`.
+If [HWiNFO](https://www.hwinfo.com) runs with **Settings → Shared Memory Support** enabled, the plugin reads its shared memory
+(`Global\HWiNFO_SENS_SM2`) directly, read-only and without any HWiNFO DLL:
+
+- `list_hwinfo_sensors` (optional `filter`, `types`) lists the readings with a stable id (`hwinfo/<sensor>/<instance>/<reading>`),
+  sensor, label, unit and current/min/max value.
+- `start_measurement` with `hwinfo_readings: ["hwinfo/…", "CPU Package Power", "Drive Temperature"]` (ids, `Sensor: Label` or a unique
+  label) records them as `hwinfo LABEL [UNIT]` next to the usual metrics.
+
+Without HWiNFO, or with shared memory off, both answer with a clear error and nothing else changes. If HWiNFO stops sharing during a
+measurement (closed, or the free version's 12-hour limit), the measurement continues without those values and logs an `hwinfo` event.
+The `Global\` mapping is visible across sessions, so this also works when FanControl runs as a Windows service (session 0, LocalSystem);
+HWiNFO itself runs in your desktop session.
+
+Why not the FanControl HWiNFO plugin? FanControl's plugin API only knows temperature, fan and control sensors, so that plugin can bring
+in HWiNFO temperatures and fan speeds (which `temperature_sensors` then records like any FanControl sensor), but never W, MHz or V.
+
 ### Virtual sensors
 
 `MCP Virtual 1`–`4` appear as temperature sources in FanControl. Use them in your own curves (e.g. a Mix (Max) with a "boost" curve)
@@ -235,7 +255,7 @@ finds the running `FanControlEngine` in its own process: FanControl subscribes t
 and the chain of event subscribers leads `PluginBackendProvider → ComputerAccessLayer → FanControlEngine`. The search is limited to
 FanControl's own types and works in desktop and service mode. Writes go through FanControl's own configuration objects
 (`UpdateConfig` with copies of `Serializable*Config`), on the WPF dispatcher in desktop mode and under the engine lock in service mode.
-Load, clock and power values come from FanControl's LibreHardwareMonitor backend; NVIDIA clocks, power and limit reasons from `nvidia-smi`.
+Load, clock and power values come from FanControl's LibreHardwareMonitor backend; NVIDIA clocks, power and limit reasons from `nvidia-smi`; optional extra readings from HWiNFO's shared memory.
 
 The MCP server is a small hand-written Streamable HTTP implementation (no ASP.NET Core, which FanControl does not load): sessions,
 JSON responses, SSE responses when the server needs to ask the client (elicitation), MCP Apps resources (`ui://`, `text/html;profile=mcp-app`).

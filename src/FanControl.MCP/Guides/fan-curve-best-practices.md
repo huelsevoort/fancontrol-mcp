@@ -15,6 +15,7 @@ Sources and confidence levels: `docs/research/*.md` in the plugin repository (th
 6. Validate under the user's real load: `start_measurement` (guard on) → change → `mark_phase` → `get_measurement_summary`. Compare clocks at similar load: lower clocks = performance loss. Re-run a baseline phase at the end to catch heat-soak drift.
    - **Heat soak:** a case needs ~10–15 min of steady load before temperatures settle. Phases of 2–3 min are misleading; give each phase ≥ 10 min of the same load (`skip_seconds` drops the settling part).
    - The measurement stops after `max_minutes` (default 60), but every sample is also saved as CSV in FanControl's `Plugins\FanControl.MCP.measurements` folder (path in the result's `file`, newest 20 kept); `get_measurement_summary` with `file: "latest"` summarises it again after a restart. `hints` flags phases shorter than 10 min under load. For logging without an MCP client, the plugin repository has `tools/fan-logger.ps1` (temperatures and fans through this server; GPU clocks/power through nvidia-smi, so NVIDIA only).
+   - If the user runs HWiNFO with shared memory on, `list_hwinfo_sensors` + `start_measurement(hwinfo_readings)` add CPU package power, effective clocks, VRM/SSD/RAM temperatures and non-NVIDIA GPU power. Optional: never ask the user to install HWiNFO just for a measurement.
 7. Changes live in memory only. `save_config` only after the user agrees; otherwise a restart reverts everything.
 8. Never leave a fan in manual mode by accident; hand it back with `set_fan_automatic`.
 

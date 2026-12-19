@@ -30,6 +30,8 @@ internal sealed class MeasurementRecorder : IDisposable
     private Keys? _keys;
     private int _sampling;
     private readonly string? _nvidiaSmi;
+    private bool _hwinfoFailing;
+
     private readonly string? _directoryOverride;
     private string? _directory;
     private MeasurementFile? _file;
@@ -45,6 +47,9 @@ internal sealed class MeasurementRecorder : IDisposable
     {
         /// <summary>Further temperatures recorded as "temp NAME": the caller's list, or every sensor a fan curve reads.</summary>
         public IReadOnlyList<(string Id, string Name)> Temps { get; init; } = [];
+
+        /// <summary>HWiNFO shared-memory readings recorded as "hwinfo LABEL [UNIT]" (only when the caller asked for them).</summary>
+        public IReadOnlyList<(string Id, string Name)> HwInfo { get; init; } = [];
     }
 
     public MeasurementRecorder(Func<EngineBridge?> bridge, Action<string> log, string? directory = null)
@@ -62,7 +67,7 @@ internal sealed class MeasurementRecorder : IDisposable
     public string? MeasurementDirectory => _directory ??= MeasurementFile.ResolveDirectory(_directoryOverride);
 
     public JsonObject Start(string phase, int intervalSeconds, int maxMinutes, double? cpuMax, double? gpuMax, bool guard,
-        IReadOnlyList<string>? temperatureSensors = null)
+        IReadOnlyList<string>? temperatureSensors = null, IReadOnlyList<string>? hwinfoReadings = null)
     {
         var bridge = _bridge() ?? throw new ToolException("FanControl engine not reachable.");
         intervalSeconds = Math.Clamp(intervalSeconds, 2, 60);
@@ -87,6 +92,12 @@ internal sealed class MeasurementRecorder : IDisposable
                                              && unknown.All(u => u != id))
                 .Select(id => allTemps.First(t => string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase))).ToList()),
         };
+        if (hwinfoReadings is { Count: > 0 })
+        {
+            // Fails here, before anything is recorded, when HWiNFO is not running or shared memory is off.
+            var hwinfo = HwInfoSharedMemory.Resolve(HwInfoSharedMemory.Read(), hwinfoReadings);
+            keys = keys with { HwInfo = Named(hwinfo.Select(r => (r.Id, HwInfoSharedMemory.MetricName(r)))) };
+        }
 
         Guard? g = null;
         if (guard)
@@ -113,6 +124,7 @@ internal sealed class MeasurementRecorder : IDisposable
             _samples.Clear();
             _events.Clear();
             _keys = keys;
+            _hwinfoFailing = false;
             _guard = g;
             _phase = string.IsNullOrWhiteSpace(phase) ? "A" : Label(phase);
             _started = started;
@@ -153,6 +165,7 @@ internal sealed class MeasurementRecorder : IDisposable
         if (keys.GpuPower is not null || _nvidiaSmi is not null) cols.Add("gpu_power_w");
         cols.AddRange(keys.Temps.Select(t => $"temp {t.Name}"));
         cols.AddRange(keys.Fans.Select(f => $"rpm {f.Name}"));
+        cols.AddRange(keys.HwInfo.Select(h => h.Name).Where(n => !cols.Contains(n)));
         foreach (var c in bridge.Controls(true).OfType<JsonObject>())
             if (c["name"]?.ToString() is { } n && !cols.Contains($"pct {n}")) cols.Add($"pct {n}");
         return cols;
@@ -177,6 +190,7 @@ internal sealed class MeasurementRecorder : IDisposable
                     ["cpuTemperature"] = _keys.CpuTemp, ["gpuTemperature"] = _keys.GpuTemp,
                     ["temperatures"] = new JsonArray(_keys.Temps.Select(t => (JsonNode)JsonValue.Create(t.Id)!).ToArray()),
                     ["fans"] = _keys.Fans.Count,
+                    ["hwinfo"] = _keys.HwInfo.Count == 0 ? null : new JsonArray(_keys.HwInfo.Select(h => (JsonNode)JsonValue.Create(h.Id)!).ToArray()),
                     ["cpuClocks"] = _keys.CpuClocks.Count, ["gpu"] = _nvidiaSmi is not null ? "nvidia-smi" : _keys.GpuClock is not null ? "FanControl sensors" : "temperature only",
                 },
                 ["events"] = new JsonArray(_events.Select(e => (JsonNode)e.DeepClone()).ToArray()),
@@ -304,6 +318,8 @@ internal sealed class MeasurementRecorder : IDisposable
             if (keys.GpuTemp is not null && temps.GetValueOrDefault(keys.GpuTemp) is { } gt) values["gpu_temp_c"] = gt;
             foreach (var (id, name) in keys.Temps)
                 if (temps.GetValueOrDefault(id) is { } tv) values[$"temp {name}"] = tv;
+            // The guard only needs CPU/GPU temperature: check it before the optional sources, so a failing one can never skip it.
+            CheckGuard(bridge, values);
 
             var fans = bridge.Fans(true).OfType<JsonObject>().ToDictionary(f => f["id"]!.ToString(), f => Num(f["value"]), StringComparer.OrdinalIgnoreCase);
             foreach (var (id, name) in keys.Fans)
@@ -321,6 +337,8 @@ internal sealed class MeasurementRecorder : IDisposable
             if (keys.GpuLoad is not null && hw.GetValueOrDefault(keys.GpuLoad) is { } gl) values["gpu_load_pct"] = gl;
             if (keys.GpuClock is not null && hw.GetValueOrDefault(keys.GpuClock) is { } gc) values["gpu_clock_mhz"] = gc;
             if (keys.GpuPower is not null && hw.GetValueOrDefault(keys.GpuPower) is { } gp) values["gpu_power_w"] = gp;
+
+            if (keys.HwInfo.Count > 0) ReadHwInfo(keys, values);
 
             string? throttle = null;
             if (_nvidiaSmi is not null && QueryNvidia() is { } nv)
@@ -343,7 +361,6 @@ internal sealed class MeasurementRecorder : IDisposable
             }
             try { file?.Append(now, phase, values, throttle); }
             catch (Exception e) { _log($"Measurement file write failed: {e.Message}"); }
-            CheckGuard(bridge, values);
         }
         catch (Exception e)
         {
@@ -373,6 +390,31 @@ internal sealed class MeasurementRecorder : IDisposable
         catch (Exception e)
         {
             AddEvent("guard-error", $"Limit reached but restore failed: {e.Message}");
+        }
+    }
+
+    private void ReadHwInfo(Keys keys, Dictionary<string, double> values)
+    {
+        var error = CollectHwInfo(HwInfoSharedMemory.Read, keys.HwInfo, values);
+        // HWiNFO closed or its free 12-hour shared memory window ended: keep measuring everything else, say so once.
+        if (error is not null && !_hwinfoFailing) { _hwinfoFailing = true; AddEvent("hwinfo", error); }
+        else if (error is null && _hwinfoFailing) { _hwinfoFailing = false; AddEvent("hwinfo", "HWiNFO readings available again."); }
+    }
+
+    /// <summary>Adds the selected HWiNFO readings to <paramref name="values"/>; never throws, returns the error text instead.</summary>
+    internal static string? CollectHwInfo(Func<HwInfoSharedMemory.Snapshot> read, IReadOnlyList<(string Id, string Name)> wanted, Dictionary<string, double> values)
+    {
+        try
+        {
+            var byId = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in read().Readings) byId.TryAdd(r.Id, r.Value); // first wins if HWiNFO ever repeats an id
+            foreach (var (id, name) in wanted)
+                if (byId.TryGetValue(id, out var v) && double.IsFinite(v)) values[$"hwinfo {name}"] = v;
+            return null;
+        }
+        catch (Exception e)
+        {
+            return e is ToolException ? e.Message : $"HWiNFO readings failed: {e.Message}";
         }
     }
 
@@ -494,7 +536,8 @@ internal sealed class MeasurementRecorder : IDisposable
     {
         "cpu_temp_c" => 0, "gpu_temp_c" => 1, "cpu_clock_mhz" => 2, "cpu_clock_max_mhz" => 3, "cpu_effective_clock_mhz" => 3, "cpu_load_pct" => 4, "cpu_power_w" => 5,
         "gpu_clock_mhz" => 6, "gpu_load_pct" => 7, "gpu_power_w" => 8,
-        _ => key.StartsWith("temp ", StringComparison.Ordinal) ? 9 : key.StartsWith("rpm", StringComparison.Ordinal) ? 10 : 20,
+        _ => key.StartsWith("temp ", StringComparison.Ordinal) ? 9 : key.StartsWith("rpm", StringComparison.Ordinal) ? 10
+            : key.StartsWith("hwinfo ", StringComparison.Ordinal) ? 11 : 20,
     };
 
     /// <summary>A phase label on one line (it is also a CSV cell).</summary>
