@@ -214,7 +214,11 @@ internal static class SetupAnalyzer
             }
             curveUsers[curveName] = curveUsers.GetValueOrDefault(curveName) + 1;
 
-            var floor = Math.Max(info.MinOut ?? 0, minimum);
+            // The offset shifts the whole curve, its lowest point included (e.g. -5 % on exhausts for positive pressure).
+            var offset = Num(c, "offset") ?? 0;
+            var curveLow = info.MinOut ?? 0;
+            if (curveLow > 0.5) curveLow = Math.Clamp(curveLow + offset, 0, 100);
+            var floor = Math.Max(curveLow, minimum);
             if (floor <= 0.5 && critical)
                 findings.Add(new("critical", target, "ZERO_RPM_CRITICAL", $"Curve '{curveName}' can stop this {role} fan (0 %).", "Never stop CPU, pump or radiator fans: raise the curve floor or set minimum_percent."));
             else if (floor > 0.5 && stop > 0 && floor < stop + 2)
@@ -246,6 +250,9 @@ internal static class SetupAnalyzer
 
             if (c["pairedFanSensorId"] is null && role != Role.Gpu)
                 findings.Add(new("info", target, "NOT_PAIRED", "No RPM sensor paired.", "Pair the RPM sensor in FanControl so calibration and stall detection work."));
+            else if (stop >= 60 || start >= 70)
+                findings.Add(new("warning", target, "CALIBRATION_IMPLAUSIBLE", $"Start {start:0} % / stop {stop:0} %: looks like a failed calibration.",
+                    "Check that the right RPM sensor is paired and that the fan reacts, then run FanControl's calibration again. Until then curves for this output are unreliable."));
             else if (start == 0 && stop == 0 && role != Role.Gpu)
                 findings.Add(new("info", target, "NOT_CALIBRATED", "Start/stop values are 0 (probably never calibrated).", "Run FanControl's calibration to learn start/stop values."));
         }
