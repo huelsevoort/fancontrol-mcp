@@ -142,7 +142,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -681,6 +681,123 @@ void SaveConfigTests()
     }
 }
 
+// Issue #4: the applied plan must carry every planned setting, and the planner must not take fans below their stall value.
+void PlanApplyTests()
+{
+    // An Arc B580 setup like the field report: Ryzen 5 8600G (with its iGPU), Arc fans through the IntelCtlLibrary plugin,
+    // 2 front intakes + 1 rear exhaust, one disabled header with a failed calibration.
+    var temps = JsonNode.Parse("""
+        [
+          {"id":"/amdcpu/0/temperature/2","name":"Core (Tctl/Tdie)","origin":"AMD Ryzen 5 8600G w/ Radeon 760M Graphics","value":55},
+          {"id":"/gpu-amd/0/temperature/0","name":"GPU Core","origin":"AMD Radeon(TM) 760M Graphics","value":45},
+          {"id":"/gpu-intel-discrete/0/temperature/0","name":"GPU Core","origin":"Intel(R) Arc(TM) B580 Graphics","value":50}
+        ]
+        """)!.AsArray();
+    var fans = JsonNode.Parse("""
+        [
+          {"id":"/lpc/nct6796d/fan/0","name":"Fan #1","value":700},{"id":"/lpc/nct6796d/fan/1","name":"CPU","value":900},
+          {"id":"/lpc/nct6796d/fan/2","name":"Fan #3","value":650},{"id":"/lpc/nct6796d/fan/3","name":"Fan #4","value":0},
+          {"id":"IntelCtlLibrary/0/fan/0","name":"Intel(R) Arc(TM) B580 Graphics - Fan Control 1","value":0}
+        ]
+        """)!.AsArray();
+    var controls = JsonNode.Parse("""
+        [
+          {"id":"/lpc/nct6796d/control/0","name":"Front 1","originalName":"Fan #1","origin":"ASRock B650M Pro RS WiFi","pairedFanSensorId":"/lpc/nct6796d/fan/0","start":20,"stop":12,"enabled":true},
+          {"id":"/lpc/nct6796d/control/2","name":"Front 2","originalName":"Fan #3","origin":"ASRock B650M Pro RS WiFi","pairedFanSensorId":"/lpc/nct6796d/fan/2","start":20,"stop":12,"enabled":true},
+          {"id":"/lpc/nct6796d/control/4","name":"Rear","originalName":"Fan #5","origin":"ASRock B650M Pro RS WiFi","start":22,"stop":17,"enabled":true},
+          {"id":"/lpc/nct6796d/control/1","name":"CPU","originalName":"Fan #2","origin":"ASRock B650M Pro RS WiFi","pairedFanSensorId":"/lpc/nct6796d/fan/1","start":15,"stop":8,"enabled":true},
+          {"id":"/lpc/nct6796d/control/3","name":"Fan #4","originalName":"Fan #4","origin":"ASRock B650M Pro RS WiFi","start":99,"stop":96,"enabled":false},
+          {"id":"/lpc/nct6796d/control/5","name":"Fan #6","originalName":"Fan #6","origin":"ASRock B650M Pro RS WiFi","start":99,"stop":96,"enabled":true},
+          {"id":"IntelCtlLibrary/0/control/0","name":"Intel(R) Arc(TM) B580 Graphics - Fan 1","originalName":"Intel(R) Arc(TM) B580 Graphics - Fan 1","origin":"IntelCtlLibrary","pairedFanSensorId":"IntelCtlLibrary/0/fan/0","start":20,"stop":15,"enabled":true}
+        ]
+        """)!.AsArray();
+    var detection = FanControl.MCP.Wizard.HardwareDetector.Detect(temps, fans, controls, [], []);
+    Check("detect #4: Ryzen 8000 limits (Tjmax 95)", detection["cpu"]?["limits"]?["family"]?.ToString() == "AMD Ryzen 8000 (Zen 4 APU)" && detection["cpu"]?["limits"]?["alarm"]?.GetValue<double>() == 95,
+        detection["cpu"]?["limits"]?.ToJsonString() ?? "");
+    Check("detect #4: Radeon 760M is integrated", FanControl.MCP.Wizard.HardwareDetector.IsIntegratedGpu("AMD Radeon(TM) 760M Graphics")
+        && FanControl.MCP.Wizard.HardwareDetector.IsIntegratedGpu("AMD Radeon 780M") && FanControl.MCP.Wizard.HardwareDetector.IsIntegratedGpu("AMD Radeon(TM) Graphics")
+        && !FanControl.MCP.Wizard.HardwareDetector.IsIntegratedGpu("Intel(R) Arc(TM) B580 Graphics") && !FanControl.MCP.Wizard.HardwareDetector.IsIntegratedGpu("AMD Radeon RX 7800 XT"));
+    var gpu0 = detection["gpus"]!.AsArray()[0];
+    Check("detect #4: Arc is the primary GPU, with its fan", gpu0?["vendor"]?.ToString() == "intel" && gpu0?["controlIds"]?.AsArray().Count == 1, gpu0?.ToJsonString() ?? "");
+
+    // Profile describes the case fans; the Arc fan and the two odd headers are not described.
+    var profile = JsonNode.Parse("""
+        {"goal":{"primary":"quiet_no_perf_loss"},"environment":{"ambientC":22},"cpu":{"cooler":{"type":"air"}},
+         "fans":[
+           {"controlId":"/lpc/nct6796d/control/0","position":"front","direction":"intake"},
+           {"controlId":"/lpc/nct6796d/control/2","position":"front","direction":"intake"},
+           {"controlId":"/lpc/nct6796d/control/4","position":"rear","direction":"exhaust"},
+           {"controlId":"/lpc/nct6796d/control/1","position":"cpu_cooler","direction":"internal"}]}
+        """)!.AsObject();
+    var plan = FanControl.MCP.Wizard.BaselinePlanner.Plan(profile, detection);
+    var acts = plan["actions"]!.AsArray().OfType<JsonObject>().ToList();
+    var assigns = acts.Where(a => a["type"]?.ToString() == "assign").ToDictionary(a => a["controlId"]!.ToString());
+    Check("plan #4: Arc fan on the GPU curve", assigns.TryGetValue("IntelCtlLibrary/0/control/0", out var arc) && arc["curve"]?.ToString() == "MCP GPU",
+        string.Join(", ", assigns.Values.Select(a => $"{a["controlName"]}->{a["curve"]}")));
+    Check("plan #4: disabled header left untouched", !assigns.ContainsKey("/lpc/nct6796d/control/3"));
+    Check("plan #4: implausible calibration left out with a warning", !assigns.ContainsKey("/lpc/nct6796d/control/5")
+        && plan["warnings"]!.AsArray().Any(w => w!.ToString().Contains("'Fan #6'") && w.ToString().Contains("implausible")));
+    var casePts = acts.First(a => a["name"]?.ToString() == "MCP Case")["points"]!.AsArray().Select(p => p![1]!.GetValue<double>()).ToList();
+    Check("plan #4: case floor not lifted by the failed calibration", casePts.Min() < 50, string.Join(" ", casePts));
+
+    Check("plan #4: positive pressure kept via intakes when the exhaust sets the floor",
+        assigns["/lpc/nct6796d/control/4"]["offset"]?.GetValue<int>() == 0 && assigns["/lpc/nct6796d/control/0"]["offset"]?.GetValue<int>() == 5,
+        string.Join(", ", assigns.Values.Select(a => $"{a["controlName"]} {a["offset"]}")));
+
+    // Zero-RPM goal ("silent"): fans may stop at idle, but the exhaust offset must not take the rear fan below its stall value
+    // whenever the curve runs it, so the intakes carry the positive pressure instead.
+    var silent = profile.DeepClone().AsObject();
+    silent["goal"] = new JsonObject { ["primary"] = "silent" };
+    var silentAssigns = FanControl.MCP.Wizard.BaselinePlanner.Plan(silent, detection)["actions"]!.AsArray().OfType<JsonObject>()
+        .Where(a => a["type"]?.ToString() == "assign").ToDictionary(a => a["controlId"]!.ToString());
+    Check("plan #4 silent: exhaust not slowed below its stall value",
+        silentAssigns["/lpc/nct6796d/control/4"]["offset"]?.GetValue<int>() == 0 && silentAssigns["/lpc/nct6796d/control/0"]["offset"]?.GetValue<int>() == 5,
+        string.Join(", ", silentAssigns.Values.Select(a => $"{a["controlName"]} {a["offset"]}")));
+
+    // Every fan's lowest output (curve floor + offset, or its minimum) stays above its stall value.
+    foreach (var (id, a) in assigns)
+    {
+        var curve = acts.First(c => c["type"]?.ToString() == "upsert_curve" && c["name"]?.ToString() == a["curve"]?.ToString());
+        var low = (curve["points"] as JsonArray)?.Min(p => p![1]!.GetValue<double>()) ?? FanControl.MCP.Wizard.PlanExecutor.Num(curve["percent"]) ?? 0;
+        var tuning = FanControl.MCP.Wizard.PlanExecutor.Tuning(a);
+        var effective = Math.Max(low + (tuning.Offset ?? 0), tuning.MinimumPercent ?? 0);
+        var stop = FanControl.MCP.Wizard.PlanExecutor.Num(controls.OfType<JsonObject>().First(c => c["id"]!.ToString() == id)["stop"]) ?? 0;
+        Check($"plan #4: '{a["controlName"]}' never below its stall value", low == 0 || effective >= stop + 2, $"lowest {effective} %, stop {stop} %");
+    }
+
+    // The executor reads what the planner wrote (an in-memory plan holds int-backed JSON values).
+    var rear = assigns["/lpc/nct6796d/control/4"];
+    var rt = FanControl.MCP.Wizard.PlanExecutor.Tuning(rear);
+    Check("apply #4: tuning carries every planned value", rt.StepUp == rear["step_up"]!.GetValue<int>() && rt.StepDown == rear["step_down"]!.GetValue<int>()
+        && rt.MinimumPercent == rear["minimum_percent"]!.GetValue<int>() && rt.MinimumPercent > 0 && rt.Offset == rear["offset"]!.GetValue<int>(), rt.ToString());
+    var caseCurve = acts.First(a => a["name"]?.ToString() == "MCP Case");
+    var cc = FanControl.MCP.Wizard.PlanExecutor.CurveChange(caseCurve, x => x);
+    Check("apply #4: curve carries response times", cc.ResponseTimeUp is not null && cc.ResponseTimeDown is not null && cc.HysteresisUp is not null && cc.Points?.Count > 2, $"{cc.ResponseTimeUp}/{cc.ResponseTimeDown}");
+    var pump = new JsonObject { ["type"] = "upsert_curve", ["name"] = "MCP Pump", ["curveType"] = "flat", ["percent"] = 80 };
+    Check("apply #4: pump percent carried", FanControl.MCP.Wizard.PlanExecutor.CurveChange(pump, x => x).Percent == 80f);
+    Check("apply #4: numbers of any backing type", FanControl.MCP.Wizard.PlanExecutor.Num(JsonValue.Create(5)) == 5 && FanControl.MCP.Wizard.PlanExecutor.Num(JsonValue.Create(2.5f)) == 2.5
+        && FanControl.MCP.Wizard.PlanExecutor.Num(JsonValue.Create(7L)) == 7 && FanControl.MCP.Wizard.PlanExecutor.Num(JsonNode.Parse("3")) == 3 && FanControl.MCP.Wizard.PlanExecutor.Num(JsonValue.Create("4.5")) == 4.5);
+
+    // Read-back: a live control that did not take the planned values is reported.
+    var live = JsonNode.Parse($$"""
+        [{"id":"/lpc/nct6796d/control/4","fanCurve":"MCP Case","minimumPercent":0,"offset":0,"stepUp":8,"stepDown":8,"start":22,"stop":17}]
+        """)!.AsArray();
+    var mism = FanControl.MCP.Wizard.PlanExecutor.Mismatches(new JsonArray(rear.DeepClone()), live);
+    Check("apply #4: read-back reports what did not arrive", mism.Any(m => m.Contains("minimum_percent")) && mism.Any(m => m.Contains("step_down")), string.Join(" | ", mism));
+    var ok = new JsonObject { ["id"] = "/lpc/nct6796d/control/4", ["fanCurve"] = "MCP Case", ["minimumPercent"] = rt.MinimumPercent, ["offset"] = rt.Offset, ["stepUp"] = rt.StepUp, ["stepDown"] = rt.StepDown };
+    Check("apply #4: read-back quiet when all arrived", FanControl.MCP.Wizard.PlanExecutor.Mismatches(new JsonArray(rear.DeepClone()), new JsonArray(ok)).Count == 0);
+
+    // Analyzer: an offset that takes the curve floor down to the stall value is flagged; so is a failed calibration.
+    var aCurves = JsonNode.Parse("""[{"name":"Case","type":"GraphFanCurve","config":{"points":[{"x":30,"y":20},{"x":70,"y":100}],"selectedTempSource":"t","hysteresisConfig":{"hysteresisValueUp":2,"hysteresisValueDown":2,"responseTimeUp":3,"responseTimeDown":5,"ignoreHysteresisAtLimits":true}}}]""")!.AsArray();
+    var aControls = JsonNode.Parse("""
+        [{"id":"c/rear","name":"Rear","enabled":true,"manualControl":false,"fanCurve":"Case","pairedFanSensorId":"f/1","stepUp":8,"stepDown":4,"start":22,"stop":17,"minimumPercent":0,"offset":-5},
+         {"id":"c/odd","name":"Odd","enabled":true,"manualControl":false,"fanCurve":"Case","pairedFanSensorId":"f/2","stepUp":8,"stepDown":4,"start":99,"stop":96,"minimumPercent":0,"offset":0}]
+        """)!.AsArray();
+    var aTemps = JsonNode.Parse("""[{"id":"t","name":"CPU avg","value":40}]""")!.AsArray();
+    var codes = FanControl.MCP.SetupAnalyzer.Analyze(aTemps, aControls, aCurves)["findings"]!.AsArray().Select(f => $"{f!["code"]}@{f["target"]}").ToList();
+    Check("analyzer #4: offset counted in stall check", codes.Contains("BELOW_STOP@control 'Rear'"), string.Join(", ", codes));
+    Check("analyzer #4: implausible calibration", codes.Contains("CALIBRATION_IMPLAUSIBLE@control 'Odd'"), string.Join(", ", codes));
+}
 sealed record Keyed(string Key);
 enum TestKind { Graph, TimeAverage }
 sealed class GraphFanCurve;
