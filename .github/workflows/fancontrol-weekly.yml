@@ -1,0 +1,76 @@
+# Weekly early warning: the full compatibility run (every FanControl version from V257, plus a build against the newest).
+# A new FanControl release is picked up automatically. On failure it opens one issue, or comments on the open one, so a
+# FanControl update that breaks the plugin is seen before users report it.
+name: Weekly FanControl check
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    uses: ./.github/workflows/compat.yml
+
+  new-version:
+    name: Report a new FanControl version
+    needs: compat
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open an issue when a newer FanControl passed than the one CI tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEWEST: ${{ needs.compat.outputs.newest }}
+        run: |
+          tested=$(grep -oP "fancontrol: \[.*'\K[0-9]+(?='\])" .github/workflows/ci.yml)
+          echo "Newest FanControl: V$NEWEST, newest in ci.yml: V$tested"
+          [ "$NEWEST" -gt "$tested" ] || exit 0
+          title="FanControl V$NEWEST passes the automatic test: update the compatibility table"
+          existing=$(gh issue list --state all --search "\"$title\" in:title" --json number --jq '.[0].number')
+          [ -z "$existing" ] || exit 0
+          gh issue create --title "$title" --label documentation --label ready-for-human --body "FanControl V$NEWEST came out, and the weekly run passed on it: the V257 build runs unchanged, and the source builds against V$NEWEST.
+
+          - Read FanControl's changelog for anything the automatic test cannot see.
+          - Test it live on real fans, if you want the table to say so.
+          - Update the compatibility table in the README and raise the newest version in \`ci.yml\`'s matrix to $NEWEST.
+
+          _Opened by the \`Weekly FanControl check\` workflow._"
+
+  report:
+    name: Report a failure
+    needs: compat
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Weekly FanControl compatibility check fails"
+          existing=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          newest=$(gh release view -R Rem0o/FanControl.Releases --json tagName --jq .tagName)
+          body="The weekly compatibility run failed (newest FanControl: $newest): $RUN_URL
+
+          The run's job names say which FanControl versions failed, and whether the source still builds against the newest one.
+          Once fixed or confirmed, update the compatibility table in the README and the newest version in \`ci.yml\`.
+
+          _Opened by the \`Weekly FanControl check\` workflow._"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body" --label bug --label needs-triage
+          fi

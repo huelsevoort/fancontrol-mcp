@@ -1,5 +1,5 @@
-# Pushing a tag vX.Y.Z builds the release DLL against FanControl V257, runs the SmokeTest on it and opens a DRAFT release
-# with FanControl.MCP-X.Y.Z.zip. Write the release notes and publish the draft by hand.
+# Pushing a tag vX.Y.Z runs the full compatibility run (the V257 build on every FanControl version from V257 on) and opens
+# a DRAFT release with exactly that tested DLL as FanControl.MCP-X.Y.Z.zip. Write the release notes and publish the draft by hand.
 name: Release
 
 on:
@@ -10,35 +10,44 @@ permissions:
   contents: read
 
 jobs:
-  release:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
+  version:
+    name: Tag matches the project version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '10.0.x'
-      - name: Check that the tag matches the project version
-        shell: pwsh
+      - id: check
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          $version = ([xml](Get-Content src/FanControl.MCP/FanControl.MCP.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
-          if ("v$version" -ne $env:TAG) { throw "Tag $env:TAG does not match <Version>$version</Version> in FanControl.MCP.csproj." }
-          "VERSION=$version" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Build against V257 and test
-        shell: pwsh
-        run: ./tools/test-compat.ps1 -FanControl 257
-      - name: Package
-        shell: pwsh
-        run: Compress-Archive .compat/build/FanControl.MCP.dll "FanControl.MCP-$env:VERSION.zip"
+          version=$(grep -oP '<Version>\K[^<]+' src/FanControl.MCP/FanControl.MCP.csproj)
+          [ "v$version" = "$TAG" ] || { echo "::error::Tag $TAG does not match <Version>$version</Version> in FanControl.MCP.csproj."; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  compat:
+    needs: version
+    uses: ./.github/workflows/compat.yml
+
+  release:
+    name: Draft release
+    needs: [version, compat]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-v257
+          path: build
       - name: Create draft release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create $env:TAG "FanControl.MCP-$env:VERSION.zip" --draft --verify-tag --generate-notes --title $env:TAG
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          zip -j "FanControl.MCP-$VERSION.zip" build/FanControl.MCP.dll
+          gh release create "$TAG" "FanControl.MCP-$VERSION.zip" --draft --verify-tag --generate-notes --title "$TAG"
