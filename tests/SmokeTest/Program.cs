@@ -444,6 +444,7 @@ void AnalyzerTests()
           {"name":"Auto floor","type":"AutoFanCurve","currentOutput":30,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":30,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Auto zero","type":"AutoFanCurve","currentOutput":0,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":0,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Trigger floor","type":"TriggerFanCurve","currentOutput":35,"config":{"selectedTempSource":"Time/CPU Avg.","idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
+          {"name":"Mix gone","type":"MixFanCurve","config":{"selectedFanCurves":["Smooth","Deleted curve"],"selectedMixFunction":"Max"}},
           {"name":"Trigger no source","type":"TriggerFanCurve","config":{"idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
           {"name":"Gone source","type":"GraphFanCurve","config":{"points":[{"x":30,"y":30},{"x":80,"y":100}],"selectedTempSource":"/does/not/exist","hysteresisConfig":{"hysteresisValueUp":2,"hysteresisValueDown":2,"responseTimeUp":3,"responseTimeDown":3,"ignoreHysteresisAtLimits":true}}}
         ]
@@ -480,6 +481,7 @@ void AnalyzerTests()
     Check("analyzer: unused curve", HasCode("CURVE_UNUSED", "curve 'Unused'"));
     Check("analyzer: auto curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 2'"));
     Check("analyzer: auto curve at 0 % flagged", HasCode("ZERO_RPM_CRITICAL", "control 'Radiator Bottom'"));
+    Check("analyzer: mix curve with a missing input", HasCode("MIX_INPUT_MISSING", "curve 'Mix gone'"));
     Check("analyzer: trigger curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 3'"));
     Check("analyzer: trigger curve without source", HasCode("SOURCE_NONE", "curve 'Trigger no source'"));
     Check("analyzer: critical first", result["findings"]![0]!["severity"]!.GetValue<string>() == "critical");

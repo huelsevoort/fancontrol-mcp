@@ -155,8 +155,14 @@ internal static class SetupAnalyzer
         }
 
         // Mix curves: min/max over their members (Max mix -> max of mins is a lower bound; good enough for floor checks).
+        var curveNames = curves.OfType<JsonObject>().Select(c => Str(c, "name")).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var mix in curves.OfType<JsonObject>().Where(c => Str(c, "type") == "MixFanCurve"))
         {
+            var inputs = (mix["config"]?["selectedFanCurves"] as JsonArray ?? []).Select(x => x?.ToString()).OfType<string>().ToList();
+            foreach (var gone in inputs.Where(n => !curveNames.Contains(n)))
+                findings.Add(new("critical", $"curve '{Str(mix, "name")}'", "MIX_INPUT_MISSING", $"Mixes the curve '{gone}', which does not exist (deleted or renamed?).", "Pick existing curves with update_fan_curve (curves)."));
+            if (inputs.Count == 0)
+                findings.Add(new("warning", $"curve '{Str(mix, "name")}'", "MIX_NO_INPUTS", "Mixes no curves.", "Pick the curves to combine with update_fan_curve (curves)."));
             var members = (mix["config"]?["selectedFanCurves"] as JsonArray ?? []).Select(x => x?.ToString()).OfType<string>()
                 .Where(curveInfo.ContainsKey).Select(n => curveInfo[n]).ToList();
             if (members.Count > 0)
