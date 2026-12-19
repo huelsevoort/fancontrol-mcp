@@ -18,17 +18,18 @@ Release builds reference the oldest supported FanControl, so the DLL loads on ev
 
 ## Agent skills
 
-Issue, triage and spec work uses Matt Pocock's [skills](https://github.com/mattpocock/skills); their settings for this repo are
-in `docs/agents/` and work with any assistant that reads [AGENTS.md](../AGENTS.md). Claude Code offers to install the plugin
-on its own (`.claude/settings.json`). Other assistants install it once per machine: Codex, GitHub Copilot and Gemini CLI as in
-[upstream's install steps](https://github.com/mattpocock/skills#installation-30-second-setup), any other agent (Cursor,
-Windsurf, opencode …) with:
+Issue, triage and spec work uses Matt Pocock's [skills](https://github.com/mattpocock/skills), checked into the repo so every
+assistant finds them without an install: `.agents/skills/` for Codex, Cursor, GitHub Copilot, Gemini CLI and OpenCode,
+`.claude/skills/` (an identical copy) for Claude Code. Their settings for this repo are in `docs/agents/`. Don't also install
+the plugin or a global copy, or every skill shows up twice. The files are upstream's: change them upstream, not here.
+
+`skills-lock.json` records the upstream commit. To update both copies to upstream's latest:
 
 ```bash
-npx skills@latest add mattpocock/skills -a <agent>
+npx skills@latest update -p -y
 ```
 
-Skip `/setup-matt-pocock-skills`: this repo is already set up. Install one way per assistant, or every skill shows up twice.
+Re-run `/setup-matt-pocock-skills` only to change the issue tracker, labels or domain-doc layout.
 
 ## Layout
 

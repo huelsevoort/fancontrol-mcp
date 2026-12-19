@@ -29,7 +29,7 @@ the assistant and model.
 
 ## Agent skills
 
-Matt Pocock's skills; how to install them for each assistant is in [docs/development.md](docs/development.md#agent-skills).
+Matt Pocock's skills, checked in under `.agents/skills/` and `.claude/skills/`; see [docs/development.md](docs/development.md#agent-skills).
 
 ### Issue tracker
 
