@@ -95,6 +95,13 @@ Rules:
 
 Validated example (Ryzen 5 9600X + RTX 2070, Battlefield 6): CPU fan −40 %, case fans −31…−39 %, GPU fan −11 % vs. a 70 %-capped config, full CPU/GPU clocks, no throttling.
 
+### Curve style, run-on and noise limits (wizard answers)
+
+- Ask whether the user prefers **smooth** curves (speed follows temperature) or **stepped plateaus** (a few fixed speeds held for minutes), and how long fans should **run on** after the load drops (short / medium ≈ 15 s / long ≈ 30 s). Saved as `goal.curveStyle` and `goal.runOn`.
+- Stepped (field report from issue #4: the biggest gain for a noise-sensitive user): plateaus on a smoothed source, hysteresis ≈ 2 °C up and 5–8 °C down, short response up, long response down. The planner builds this from the same end points, so 100 % is still reached by the limit.
+- **Listening test** (`listening_test`): per fan, the user rates a few speeds as barely audible / acceptable / loud. Below the component's no-loss temperature the curve then stays ≤ *acceptable* (≤ *barely audible* 15 °C below it); above it the curve still climbs to 100 % at the limit. If even the lowest safe speed is not acceptable, the curve cannot help: suggest a quieter fan, a different position, or decoupling.
+- Run it at the user's normal listening position with the case closed, one fan at a time, other fans on their curves. It is about perceived noise, not dB: repeat it if the room or the time of day differs a lot.
+
 ## 5. Smoothing settings (FanControl semantics)
 
 - **Hysteresis** is measured from the temperature of the last change, so the dead window is ±value. FanControl's author recommends 3–5 °C on CPU sources with response time ≥ 3 s; 2 °C on already smoothed sources; liquid 1–2 °C. For the GPU near its limit use ≤ 1 °C up (measured: 2 °C made the fan lag at 83 °C).

@@ -37,7 +37,8 @@ internal static class TuningSkill
                     Please set up FanControl with me from scratch using the guided setup wizard.{goal}
                     1. Call setup_wizard (if your client shows forms, prefer setup_wizard_form) and walk me through the open steps one at a time.
                        Confirm detected hardware instead of asking for it, explain briefly why a question matters, accept "don't know".
-                    2. Save my answers with save_system_profile after each step.
+                    2. Save my answers with save_system_profile after each step. After the fans step, offer a listening test (listening_test)
+                       for the fans I hear most, so the curves stay below what I find acceptable.
                     3. When complete, call propose_baseline_config, explain the plan and its warnings in plain words, and wait for my OK.
                     4. Apply it with apply_baseline_config, then help me validate it under my real workload with start_measurement / mark_phase /
                        get_measurement_summary (guard on). Compare clocks and temperatures; tune if needed.

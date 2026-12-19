@@ -224,6 +224,15 @@ internal static class BaselinePlanner
         if (SetupWizard.Get(profile, "software.biosFallback")?.ToString() == "silent_bios")
             warnings.Add(S("The BIOS fallback curve is very quiet: if FanControl ever stops, components can run hot. A moderate BIOS curve is a safer fallback.", "Die BIOS-Rückfallkurve ist sehr leise: Falls FanControl einmal nicht läuft, können Bauteile heiß werden. Eine moderate BIOS-Kurve ist sicherer."));
 
+        // Curve style (smooth/stepped), run-on and listening-test noise limits (see CurveStyle).
+        CurveStyle.Apply(actions, profile, new Dictionary<string, double>
+        {
+            ["MCP CPU"] = cpuLim.N,
+            ["MCP GPU"] = gpuLim.N,
+            ["MCP Case"] = caseN,
+            ["MCP Radiator"] = liquidId is not null ? LiquidFull(goal, ambient) - 4 : cpuLim.N,
+        }, lang, summary, warnings);
+
         return new JsonObject
         {
             ["goal"] = goal,
