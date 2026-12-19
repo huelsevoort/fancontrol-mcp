@@ -146,6 +146,19 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.
 
+### Smaller answers
+
+On large setups `get_snapshot` and `list_fan_curves` return a lot of JSON. They, and `list_temperatures`, `list_fans` and
+`list_controls`, take two optional arguments; without them the output is unchanged:
+
+- `filter`: only items whose name (or original name) contains the text, case-insensitive, or whose id equals it,
+  e.g. `{"filter": "gpu"}`. In `get_snapshot` it applies to every section.
+- `detail`: `"full"` (default) or `"short"`. Short keeps per item only id, name, value/current %, enabled, mode
+  (manual/automatic), manual % and fan curve; for curves name, type, current output, temperature `source` and the `curves` a
+  mix curve combines. In `get_snapshot`, short also leaves out the constant DIMM limit pseudo-sensors ("Thermal Sensor High
+  Limit" and the like, hardware sensors whose name ends in "Limit") and reports how many in `omittedLimitSensors`; with a
+  `filter` they stay in.
+
 ### Virtual sensors
 
 `MCP Virtual 1`–`4` appear as temperature sources in FanControl. Use them in your own curves (e.g. a Mix (Max) with a "boost" curve)
