@@ -190,8 +190,9 @@ internal static class FanControlTools
                 {
                     var e = Engine();
                     var all = Arg.Bool(a, "include_hidden");
-                    var o = new JsonObject();
-                    o["temperatures"] = Sensors(e.Temperatures(all), a, omitLimits: true, o);
+                    var limits = new JsonObject();
+                    var o = new JsonObject { ["temperatures"] = Sensors(e.Temperatures(all), a, omitLimits: true, limits) };
+                    if (limits["omittedLimitSensors"] is { } omitted) o["omittedLimitSensors"] = omitted.DeepClone();
                     o["fans"] = Sensors(e.Fans(all), a, omitLimits: false, null);
                     o["controls"] = ControlsOut(e.Controls(all), a);
                     o["virtualSensors"] = OutputShaping.Filter(VirtualJson(), Arg.OptString(a, "filter"));
@@ -215,7 +216,7 @@ internal static class FanControlTools
 
             new McpTool("list_fan_curves", "List fan curves",
                 "All fan curves with type (graph, linear, flat, mix, sync, trigger, auto), their current output and full settings (temperature source, points, hysteresis ...). " +
-                "Optional filter (curve name contains it, case-insensitive); detail \"short\" keeps only name, type, current output, temperature source and mixed curves.",
+                "Optional filter (curve name contains it, case-insensitive); detail \"short\" keeps only name, type, current output and what the curve depends on (source, mixed curves + mixFunction, synced control).",
                 Schema.Object(FilterProp(), DetailProp()), ReadOnly: true,
                 a => new JsonObject { ["fanCurves"] = CurvesOut(Engine().FanCurves(), a) }),
 

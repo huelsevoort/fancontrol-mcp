@@ -153,9 +153,9 @@ On large setups `get_snapshot` and `list_fan_curves` return a lot of JSON. They,
 
 - `filter`: only items whose name (or original name) contains the text, case-insensitive, or whose id equals it,
   e.g. `{"filter": "gpu"}`. In `get_snapshot` it applies to every section.
-- `detail`: `"full"` (default) or `"short"`. Short keeps per item only id, name, value/current %, enabled, mode
-  (manual/automatic), manual % and fan curve; for curves name, type, current output, temperature `source` and the `curves` a
-  mix curve combines. In `get_snapshot`, short also leaves out the constant DIMM limit pseudo-sensors ("Thermal Sensor High
+- `detail`: `"full"` (default) or `"short"`. Short keeps per item only id, name (plus `originalName` when renamed),
+  value/current %, enabled, mode (manual/automatic), manual % and fan curve; for curves name, type, current output and what the
+  curve depends on: temperature `source` (graph, linear, trigger, auto), `curves` and `mixFunction` (mix), `control` (sync). In `get_snapshot`, short also leaves out the constant DIMM limit pseudo-sensors ("Thermal Sensor High
   Limit" and the like, hardware sensors whose name ends in "Limit") and reports how many in `omittedLimitSensors`; with a
   `filter` they stay in.
 

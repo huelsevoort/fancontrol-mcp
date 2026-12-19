@@ -45,7 +45,7 @@ internal static class OutputShaping
         && Str(sensor, "originalName") is { } name
         && name.TrimEnd().EndsWith(" Limit", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Short form of temperatures or fans: id, name, value, unit, plus custom sensor type and hidden flag.
+    /// <summary>Short form of temperatures or fans: id, name, value, unit, plus original name (when renamed), custom sensor type and hidden flag.
     /// Limit pseudo-sensors are dropped when <paramref name="omitLimits"/> is set; the count dropped is returned.</summary>
     public static JsonArray ShortSensors(JsonArray sensors, bool omitLimits, out int omitted)
     {
@@ -55,6 +55,7 @@ internal static class OutputShaping
         {
             if (omitLimits && IsLimitSensor(s)) { omitted++; continue; }
             var o = Pick(s, "id", "name", "value", "unit");
+            CopyOriginalName(s, o);
             CopyIfSet(s, o, "customSensorType", "type");
             CopyIfSet(s, o, "hidden");
             arr.Add(o);
@@ -69,6 +70,7 @@ internal static class OutputShaping
         foreach (var c in controls.OfType<JsonObject>())
         {
             var o = Pick(c, "id", "name", "currentPercent", "enabled");
+            CopyOriginalName(c, o);
             var manual = c["manualControl"]?.GetValue<bool>() == true;
             o["mode"] = c["manualControl"] is null ? null : manual ? "manual" : "automatic";
             if (manual) CopyIfSet(c, o, "manualPercent");
@@ -79,7 +81,19 @@ internal static class OutputShaping
         return arr;
     }
 
-    /// <summary>Short form of fan curves: name, type, current output, temperature source and, for mix curves, the curves mixed.</summary>
+    /// <summary>What each curve type depends on (FanControl V285-V289 config property, short-form key):
+    /// graph/linear/trigger/auto read a temperature source, mix combines curves with a function, sync follows a control.
+    /// A dependency that is not set stays in as null, so a missing source remains visible.</summary>
+    private static readonly (string Config, string Key)[] CurveDependencies =
+    [
+        ("selectedTempSource", "source"),
+        ("selectedFanCurves", "curves"),
+        ("selectedMixFunction", "mixFunction"),
+        ("selectedControl", "control"),
+    ];
+
+    /// <summary>Short form of fan curves: name, type, current output and what the curve depends on
+    /// (temperature source; mixed curves and mix function; synced control).</summary>
     public static JsonArray ShortCurves(JsonArray curves)
     {
         var arr = new JsonArray();
@@ -87,8 +101,8 @@ internal static class OutputShaping
         {
             var o = Pick(c, "name", "type", "currentOutput");
             var cfg = c["config"] as JsonObject;
-            if (cfg?["selectedTempSource"] is { } src) o["source"] = src.DeepClone();
-            if (cfg?["selectedFanCurves"] is JsonArray mixed) o["curves"] = mixed.DeepClone();
+            foreach (var (config, key) in CurveDependencies)
+                if (cfg is not null && cfg.ContainsKey(config)) o[key] = cfg[config]?.DeepClone();
             if (cfg?["isHidden"]?.GetValueKind() == System.Text.Json.JsonValueKind.True) o["hidden"] = true;
             arr.Add(o);
         }
@@ -108,6 +122,13 @@ internal static class OutputShaping
         var o = new JsonObject();
         foreach (var k in keys) o[k] = src[k]?.DeepClone();
         return o;
+    }
+
+    /// <summary>The original (hardware) name, only when the item was renamed: shows why a filter matched.</summary>
+    private static void CopyOriginalName(JsonObject src, JsonObject dst)
+    {
+        var original = Str(src, "originalName");
+        if (original is not null && !string.Equals(original, Str(src, "name"), StringComparison.Ordinal)) dst["originalName"] = original;
     }
 
     private static void CopyIfSet(JsonObject src, JsonObject dst, string key, string? as_ = null)
