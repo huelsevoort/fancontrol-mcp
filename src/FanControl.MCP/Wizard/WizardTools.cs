@@ -223,7 +223,7 @@ internal static class WizardTools
                 ("temperature_sensors", new JsonObject
                 {
                     ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
-                    ["description"] = "Temperature sensor ids to record besides CPU and GPU (see list_temperatures with include_hidden). Default: every sensor a fan curve reads.",
+                    ["description"] = "Temperature sensor ids to record besides CPU and GPU (see list_temperatures with include_hidden), or [\"*\"] for all of them (for classify_sensors). Default: every sensor a fan curve reads.",
                 }, false)),
             ReadOnly: false,
             a => ctx.Recorder.Start(Arg.OptString(a, "phase") ?? "A baseline", Arg.OptIntOrNull(a, "interval_seconds") ?? 5, Arg.OptIntOrNull(a, "max_minutes") ?? 60,
@@ -241,6 +241,20 @@ internal static class WizardTools
             "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running.",
             Schema.Object(("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false)),
             ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45));
+
+        yield return new McpTool("classify_sensors", "Classify temperature sensors",
+            "Tells what unnamed or unclear temperature sensors are, from a measurement with an idle, a CPU-load and a GPU-load phase. " +
+            "Record it first: start_measurement(phase='idle', temperature_sensors=['*'], interval_seconds=3), after 2-3 min mark_phase('cpu load') while the user runs a CPU-only " +
+            "stress test (Cinebench, Prime95), after 3-5 min mark_phase('gpu load') with a GPU-only load (FurMark, a game benchmark), 3-5 min later stop_measurement. " +
+            "Per sensor: class (follows_cpu, follows_gpu, follows_both = case/ambient-like, unresponsive, noisy, stuck, pseudo_sensor = constant round value such as a limit, invalid), " +
+            "rise under each load, noise, flags (constant, impossible_value, coarse_resolution, noisy), a role suggestion, confidence and whether it is usable as a fan curve source. " +
+            "Phases are found by name (idle/cpu/gpu, also Leerlauf, Prime, FurMark, game ...) or by recorded load; override with idle_phase/cpu_phase/gpu_phase.",
+            Schema.Object(
+                ("idle_phase", Schema.String("Label of the idle phase (default: detected)."), false),
+                ("cpu_phase", Schema.String("Label of the CPU-only load phase (default: detected)."), false),
+                ("gpu_phase", Schema.String("Label of the GPU-only load phase (default: detected)."), false)),
+            ReadOnly: true,
+            a => ctx.Recorder.Classify(Arg.OptString(a, "idle_phase"), Arg.OptString(a, "cpu_phase"), Arg.OptString(a, "gpu_phase")));
     }
 
     private static List<string>? SensorList(JsonObject a)

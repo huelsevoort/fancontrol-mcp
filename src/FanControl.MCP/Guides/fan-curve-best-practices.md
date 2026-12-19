@@ -11,7 +11,7 @@ Sources and confidence levels: `docs/research/*.md` in the plugin repository (th
 3. Clarify the goal: quietest without performance loss, balanced, maximum cooling, silent first, or steady speeds; and what noise bothers them (ramping, idle hum, load noise, beating, whine).
 4. Propose concrete changes with one sentence of reasoning each, then **wait for a yes** before writing.
 5. Apply (`apply_baseline_config`, `update_fan_curve`, `update_control_tuning`, `set_fan_automatic`). A restore point is created by the baseline; create one yourself before larger experiments. `apply_baseline_config` reads every control back: report any `errors` to the user, then run `analyze_fan_setup`.
-   Change existing curves with `update_fan_curve` instead of creating numbered copies ("CPU v2", "CPU v3"): copies clutter the FanControl UI. Earlier states live in restore points (kept across FanControl restarts, newest 20) and in the saved config.
+   Change existing curves with `update_fan_curve` instead of creating numbered copies ("CPU v2", "CPU v3"): copies clutter the FanControl UI. Earlier states live in restore points (kept across FanControl restarts, newest 20) and in saved configs: keep a state worth returning to as its own file with `save_config(name)`.
 6. Validate under the user's real load: `start_measurement` (guard on) → change → `mark_phase` → `get_measurement_summary`. Compare clocks at similar load: lower clocks = performance loss. Re-run a baseline phase at the end to catch heat-soak drift.
    - **Heat soak:** a case needs ~10–15 min of steady load before temperatures settle. Phases of 2–3 min are misleading; give each phase ≥ 10 min of the same load (`skip_seconds` drops the settling part).
    - The measurement lives in memory: it stops after `max_minutes` (default 60) and is lost when FanControl restarts. For long sessions or a CSV file, the plugin repository has `tools/fan-logger.ps1` (temperatures and fans through this server; GPU clocks/power through nvidia-smi, so NVIDIA only).
@@ -138,4 +138,5 @@ Validated example (Ryzen 5 9600X + RTX 2070, Battlefield 6): CPU fan −40 %, ca
 ## 9. Profiles
 
 Separate FanControl configurations (Silent / Balanced / Performance) beat one compromise; `list_configs` / `load_config` switch them.
+`save_config(name)` (e.g. `Silent`, `Balanced`) creates such a profile from the current state; the new file becomes the active configuration, the previous file stays as it was.
 The plugin's virtual sensors ("MCP Virtual N") can act as an assistant-controlled boost input inside a Mix (Max) curve.
