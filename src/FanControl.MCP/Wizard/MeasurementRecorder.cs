@@ -63,7 +63,9 @@ internal sealed class MeasurementRecorder : IDisposable
         var keys = BuildKeys(detection, bridge);
         var allTemps = bridge.Temperatures(true).OfType<JsonObject>()
             .Select(t => (Id: t["id"]?.ToString() ?? "", Name: t["name"]?.ToString() ?? t["id"]?.ToString() ?? "")).Where(t => t.Id.Length > 0).ToList();
-        var wanted = temperatureSensors ?? CurveSources(bridge.FanCurves());
+        var wanted = temperatureSensors is not null && temperatureSensors.Contains("*")
+            ? allTemps.Select(t => t.Id).ToList()   // "*": every temperature sensor, hidden ones included (classify_sensors)
+            : temperatureSensors ?? CurveSources(bridge.FanCurves());
         var unknown = wanted.Where(id => allTemps.All(t => !string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase))).ToList();
         if (temperatureSensors is not null && unknown.Count > 0)
             throw new ToolException($"Unknown temperature sensor(s): {string.Join(", ", unknown)}. See list_temperatures (include_hidden).");
@@ -178,6 +180,16 @@ internal sealed class MeasurementRecorder : IDisposable
                        "gpuLimitReasons 'power' means the GPU is power-limited (fans cannot help), 'thermal' means it is too hot.",
             ["status"] = Status(),
         };
+    }
+
+    /// <summary>Sensor roles from the recorded idle / CPU-load / GPU-load phases (see <see cref="SensorClassifier"/>).</summary>
+    public JsonObject Classify(string? idle, string? cpu, string? gpu)
+    {
+        List<SensorClassifier.Point> series;
+        lock (_lock) series = _samples.Select(s => new SensorClassifier.Point(s.Phase, s.Values)).ToList();
+        var result = SensorClassifier.Classify(series, idle, cpu, gpu);
+        result["status"] = Status();
+        return result;
     }
 
     public void Dispose()
