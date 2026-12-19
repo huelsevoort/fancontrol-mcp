@@ -30,6 +30,34 @@ if (-not (Test-Path (Join-Path $FanControlDir "FanControl.exe"))) {
     throw "FanControl not found in '$FanControlDir'. Pass -FanControlDir <path>."
 }
 
+# FanControl ships a .NET Framework 4.8 edition and .NET (Core) editions. This plugin targets .NET 10: an
+# edition on an older runtime cannot load it, and the resulting ReflectionTypeLoadException aborts
+# FanControl's whole sensor initialization (no fans, no temperatures, service crash loop).
+# The target framework is read from FanControl.Library.dll's TargetFrameworkAttribute, which the compiler
+# stores as plain text in the assembly (e.g. ".NETCoreApp,Version=v10.0" or ".NETFramework,Version=v4.8").
+function Get-FanControlEdition([string]$dir) {
+    $lib = Join-Path $dir "FanControl.Library.dll"
+    if (-not (Test-Path $lib)) { return $null }
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($lib))
+    $m = [regex]::Match($text, '\.NET(Framework|CoreApp),Version=v(\d+)\.(\d+)')
+    if (-not $m.Success) { return $null }
+    [pscustomobject]@{ Name = $m.Value; Framework = $m.Groups[1].Value; Major = [int]$m.Groups[2].Value }
+}
+
+if (-not $Uninstall) {
+    $edition = Get-FanControlEdition $FanControlDir
+    if ($edition -and ($edition.Framework -eq "Framework" -or $edition.Major -lt 10)) {
+        throw @"
+This FanControl installation targets $($edition.Name).
+FanControl.MCP targets .NET 10 and would break FanControl's sensor initialization if installed here.
+Install the .NET 10 build of FanControl from https://getfancontrol.com (keep a copy of
+Configurations\userConfig.json), then run this script again.
+"@
+    }
+    if ($edition) { Write-Host "FanControl edition: $($edition.Name)" }
+    else { Write-Warning "Could not determine FanControl's target framework; continuing." }
+}
+
 $dll = Join-Path $root "src\FanControl.MCP\bin\Release\net10.0-windows10.0.22621.0\FanControl.MCP.dll"
 if (-not $Uninstall) {
     Write-Host "Building plugin..."
@@ -42,7 +70,11 @@ if (-not (Test-Admin)) {
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-FanControlDir", "`"$FanControlDir`"")
     if ($NoRestart) { $argList += "-NoRestart" }
     if ($Uninstall) { $argList += "-Uninstall" }
-    $p = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
+    # Not -Wait: it also waits for every process the elevated script starts, so with the FanControl
+    # desktop app running the script would only return once FanControl is closed again.
+    $p = Start-Process powershell -Verb RunAs -ArgumentList $argList -PassThru
+    $null = $p.Handle   # keep the handle so ExitCode is available after the process has exited
+    $p.WaitForExit()
     exit $p.ExitCode
 }
 
