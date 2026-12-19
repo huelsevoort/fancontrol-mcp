@@ -172,12 +172,13 @@ internal static class WizardTools
 
         yield return new McpTool("restore_restore_point", "Restore",
             "Returns controls, fan curves and custom sensors to a restore point and deletes curves/sensors created after it. The saved config file is not changed.",
-            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false)),
+            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false),
+                ("force", Schema.Boolean("Restore a restore point saved by another FanControl version (savedByFanControl in list_restore_points); its newer settings get defaults."), false)),
             ReadOnly: false,
             a =>
             {
                 RequireWrite();
-                return Engine().Restore(Arg.OptString(a, "id"));
+                return Engine().Restore(Arg.OptString(a, "id"), Arg.OptBool(a, "force") ?? false);
             }, Destructive: true);
 
         yield return new McpTool("delete_restore_point", "Delete restore point",

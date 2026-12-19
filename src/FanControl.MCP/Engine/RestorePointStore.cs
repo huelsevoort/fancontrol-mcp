@@ -10,20 +10,34 @@ using Newtonsoft.Json.Linq;
 namespace FanControl.MCP.Engine;
 
 /// <summary>One snapshot entry: the engine object it was taken from (null once loaded from disk), the key it is
-/// matched by on restore (control/sensor identifier, curve name), the kind to recreate it with, and its config copy.</summary>
-internal sealed record RestoreEntry(object? Target, string? Key, string? Kind, object Config);
+/// matched by on restore (control/sensor identifier, curve name), the kind to recreate it with, and its config copy.
+/// <paramref name="Config"/> is null when the saved config could not be read; <paramref name="Raw"/> then keeps the
+/// saved JSON, so the entry is written back unchanged and its key still counts as part of the snapshot.</summary>
+internal sealed record RestoreEntry(object? Target, string? Key, string? Kind, object? Config, JToken? Raw = null);
 
 /// <summary>A restore point. <paramref name="Automatic"/>: created by the plugin itself (measurement guard, baseline
 /// apply), evicted before the user's own restore points when the store is full.</summary>
 internal sealed record RestorePoint(string Id, string Label, DateTimeOffset Created, bool Automatic,
-    List<RestoreEntry> Controls, List<RestoreEntry> Curves, List<RestoreEntry> Sensors, List<RestoreEntry> HardwareSensors)
+    List<RestoreEntry> Controls, List<RestoreEntry> Curves, List<RestoreEntry> Sensors, List<RestoreEntry> HardwareSensors,
+    string? FanControlVersion)
 {
-    public JsonObject ToJson() => new()
+    /// <summary>Saved by another FanControl version (or one not recorded): its configs may lack fields this version has.</summary>
+    public bool FromOtherVersion => FanControlVersion != RestorePointStore.CurrentFanControlVersion;
+
+    public int UnreadableCount => Controls.Concat(Curves).Concat(Sensors).Concat(HardwareSensors).Count(e => e.Config is null);
+
+    public JsonObject ToJson()
     {
-        ["id"] = Id, ["label"] = Label, ["created"] = Created.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-        ["automatic"] = Automatic,
-        ["controls"] = Controls.Count, ["fanCurves"] = Curves.Count, ["customSensors"] = Sensors.Count, ["hardwareSensors"] = HardwareSensors.Count,
-    };
+        var json = new JsonObject
+        {
+            ["id"] = Id, ["label"] = Label, ["created"] = Created.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+            ["automatic"] = Automatic,
+            ["controls"] = Controls.Count, ["fanCurves"] = Curves.Count, ["customSensors"] = Sensors.Count, ["hardwareSensors"] = HardwareSensors.Count,
+        };
+        if (FromOtherVersion) json["savedByFanControl"] = FanControlVersion ?? "unknown";
+        if (UnreadableCount > 0) json["unreadableEntries"] = UnreadableCount;
+        return json;
+    }
 }
 
 /// <summary>
@@ -37,6 +51,9 @@ internal sealed class RestorePointStore
     public const int MaxCount = 20;
     public const int MaxBytes = 4 * 1024 * 1024;
     private const int FormatVersion = 1;
+
+    /// <summary>Version of the FanControl.Library the plugin runs with (e.g. 289.0.0.0).</summary>
+    public static string? CurrentFanControlVersion { get; } = typeof(SerializableFanControlConfig).Assembly.GetName().Version?.ToString();
 
     private readonly string? _path;
     private readonly JsonSerializer _json;
@@ -95,17 +112,20 @@ internal sealed class RestorePointStore
 
     // ------------------------------------------------------------------ file
 
-    /// <summary>Reads the file. Missing file: empty. A broken file is kept as ".broken" and ignored; an entry whose
-    /// config cannot be read is left out of its restore point (logged).</summary>
+    /// <summary>Reads the file. Missing file: empty. A broken or oversized file is kept as ".broken" and ignored; an
+    /// entry whose config cannot be read stays in its restore point without a config (logged).</summary>
     public List<RestorePoint> Load()
     {
         if (_path is null || !File.Exists(_path)) return [];
         try
         {
+            var size = new FileInfo(_path).Length;
+            if (size > MaxBytes) throw new InvalidDataException($"the file has {size} bytes, more than the {MaxBytes} this plugin writes");
             var root = JObject.Parse(File.ReadAllText(_path));
+            var fileVersion = (string?)root["fanControl"];
             var list = new List<RestorePoint>();
             foreach (var p in root["restorePoints"] as JArray ?? [])
-                if (p is JObject o && ReadPoint(o) is { } rp) list.Add(rp);
+                if (p is JObject o && ReadPoint(o, fileVersion) is { } rp) list.Add(rp);
             return list;
         }
         catch (Exception e)
@@ -129,7 +149,7 @@ internal sealed class RestorePointStore
                 var root = new JObject
                 {
                     ["version"] = FormatVersion,
-                    ["fanControl"] = typeof(SerializableFanControlConfig).Assembly.GetName().Version?.ToString(),
+                    ["fanControl"] = CurrentFanControlVersion,
                     ["restorePoints"] = new JArray(points.Select(WritePoint)),
                 };
                 text = root.ToString(Formatting.Indented);
@@ -155,6 +175,7 @@ internal sealed class RestorePointStore
         ["label"] = p.Label,
         ["created"] = p.Created.ToString("o", CultureInfo.InvariantCulture),
         ["automatic"] = p.Automatic,
+        ["fanControl"] = p.FanControlVersion,
         ["controls"] = WriteEntries(p.Controls),
         ["fanCurves"] = WriteEntries(p.Curves),
         ["customSensors"] = WriteEntries(p.Sensors),
@@ -162,21 +183,22 @@ internal sealed class RestorePointStore
     };
 
     private JArray WriteEntries(List<RestoreEntry> entries)
-        => new(entries.Select(e => new JObject
+        => new(entries.Select(e => e.Config is null && e.Raw is not null ? e.Raw.DeepClone() : new JObject
         {
             ["key"] = e.Key,
             ["kind"] = e.Kind,
-            ["type"] = e.Config.GetType().FullName,
-            ["config"] = JToken.FromObject(e.Config, _json),
+            ["type"] = e.Config?.GetType().FullName,
+            ["config"] = e.Config is null ? null : JToken.FromObject(e.Config, _json),
         }));
 
-    private RestorePoint? ReadPoint(JObject o)
+    private RestorePoint? ReadPoint(JObject o, string? fileVersion)
     {
         var id = (string?)o["id"];
         if (string.IsNullOrEmpty(id)) return null;
         var created = DateTimeOffset.TryParse((string?)o["created"], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var c) ? c : DateTimeOffset.MinValue;
         return new RestorePoint(id, (string?)o["label"] ?? "restore point", created, (bool?)o["automatic"] ?? false,
-            ReadEntries(id, o["controls"]), ReadEntries(id, o["fanCurves"]), ReadEntries(id, o["customSensors"]), ReadEntries(id, o["hardwareSensors"]));
+            ReadEntries(id, o["controls"]), ReadEntries(id, o["fanCurves"]), ReadEntries(id, o["customSensors"]), ReadEntries(id, o["hardwareSensors"]),
+            (string?)o["fanControl"] ?? fileVersion);
     }
 
     private List<RestoreEntry> ReadEntries(string id, JToken? token)
@@ -193,7 +215,10 @@ internal sealed class RestorePointStore
             }
             catch (Exception ex)
             {
-                _log($"Restore point {id}: '{key}' left out, its config could not be read: {ex.Message}");
+                // Kept without a config: restoring skips it with a warning but must not treat the item as
+                // created after the snapshot and delete it.
+                _log($"Restore point {id}: the config of '{key}' could not be read, it will be skipped on restore: {ex.Message}");
+                list.Add(new RestoreEntry(null, key, (string?)e["kind"], null, e.DeepClone()));
             }
         }
         return list;

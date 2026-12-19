@@ -150,6 +150,8 @@ Restore points survive a restart of FanControl or its service: they are kept in 
 (each entry in FanControl's own config format). The newest 20 are kept; restore points the plugin creates itself
 (before a measurement or a baseline, `automatic: true`) are dropped before your own. Restoring matches controls,
 sensors and curves by id/name, so it also works after a restart.
+A restore point saved by another FanControl version is only restored with `force=true`; an entry that cannot be
+read is skipped with a warning and its live item is left alone.
 
 ### Virtual sensors
 

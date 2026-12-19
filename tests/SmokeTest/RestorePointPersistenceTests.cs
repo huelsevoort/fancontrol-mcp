@@ -30,6 +30,7 @@ static class RestorePointPersistenceTests
                 && RestorePointStore.ConfigType("System.Diagnostics.Process") is null
                 && RestorePointStore.ConfigType("FanControl.Serializable.SerializableGraphFanCurve, System.Diagnostics.Process") is null, "");
             Restart(check, load, Path.Combine(dir, RestorePointStore.FileName));
+            Tampered(check, load, Path.Combine(dir, "tampered.json"));
         }
         finally
         {
@@ -85,7 +86,7 @@ static class RestorePointPersistenceTests
             [new RestoreEntry(new object(), "/lpc/control/1", null, control)],
             curves.Select(c => new RestoreEntry(new object(), ((IFanCurveId)c).Name, c.GetType().Name.Replace("Serializable", "").Replace("FanCurve", ""), c)).ToList(),
             sensors.Select(s => new RestoreEntry(new object(), ((ISensorId)s).Identifier, s.GetType().Name.Replace("Serializable", "").Replace("Sensor", ""), s)).ToList(),
-            [new RestoreEntry(new object(), "/cpu/temp", null, hardware)]);
+            [new RestoreEntry(new object(), "/cpu/temp", null, hardware)], RestorePointStore.CurrentFanControlVersion);
 
         var error = new RestorePointStore(path, settings).Save([original]);
         var loaded = new RestorePointStore(path, settings).Load();
@@ -100,10 +101,10 @@ static class RestorePointPersistenceTests
         foreach (var (before, after) in original.Controls.Concat(original.Curves).Concat(original.Sensors).Concat(original.HardwareSensors)
                      .Zip(rp.Controls.Concat(rp.Curves).Concat(rp.Sensors).Concat(rp.HardwareSensors)))
         {
-            if (before.Config.GetType() != after.Config.GetType() || before.Key != after.Key || before.Kind != after.Kind || after.Target is not null)
+            if (before.Config!.GetType() != after.Config?.GetType() || before.Key != after.Key || before.Kind != after.Kind || after.Target is not null)
                 bad.Add($"{before.Key}: {after.Config.GetType().Name} {after.Key} {after.Kind}");
-            else if (!JToken.DeepEquals(JToken.FromObject(before.Config, serializer), JToken.FromObject(after.Config, serializer)))
-                bad.Add($"{before.Key}: {JToken.FromObject(after.Config, serializer).ToString(Formatting.None)}");
+            else if (after.Config is null || !JToken.DeepEquals(JToken.FromObject(before.Config!, serializer), JToken.FromObject(after.Config, serializer)))
+                bad.Add($"{before.Key}: {(after.Config is null ? "unreadable" : JToken.FromObject(after.Config, serializer).ToString(Formatting.None))}");
         }
         var count = original.Controls.Count + original.Curves.Count + original.Sensors.Count + original.HardwareSensors.Count;
         check($"restore points file ({what}): every config kind round-trips unchanged",
@@ -186,6 +187,57 @@ static class RestorePointPersistenceTests
         File.WriteAllText(file, "{ not json");
         var broken = new EngineBridge(engine, file);
         check("restore points file: a broken file is set aside, not fatal", broken.RestorePoints().Count == 0 && File.Exists(file + ".broken"), "");
+    }
+
+    /// <summary>A file changed behind the plugin's back: an entry with an unknown config type, a restore point from
+    /// another FanControl version, an oversized file.</summary>
+    private static void Tampered(Action<string, bool, string> check, MethodInfo load, string file)
+    {
+        var engine = new FanControlEngine(Stub.Of<IComputerAccessLayer>(), Stub.Of<IApplicationState>(), Stub.Of<IApplicationClock>(), Stub.Of<ILogger>());
+        load.Invoke(engine, [new SerializableFanControlConfig
+        {
+            CustomSensors = [new SerializableTimeAverageSensor { Identifier = "Time/CPU avg", NickName = "CPU avg", SelectedTime = 10, SelectedTempSource = Id("/cpu/temp") }],
+            FanCurves =
+            [
+                new SerializableMixFanCurve { Name = "Case mix", SelectedFanCurves = [new SerializableFanCurve { Name = "CPU" }, new SerializableFanCurve { Name = "GPU" }] },
+                new SerializableGraphFanCurve { Name = "CPU", SelectedTempSource = Id("Time/CPU avg") },
+                new SerializableLinearFanCurve { Name = "GPU", SelectedTempSource = Id("Time/CPU avg"), MinimumFanSpeed = 25, MaximumFanSpeed = 100, MinimumTemperature = 40, MaximumTemperature = 80 },
+            ],
+        }]);
+        var id = new EngineBridge(engine, file).CreateRestorePoint("tampered")["id"]!.GetValue<string>();
+        void Edit(Action<JObject> change) { var root = JObject.Parse(File.ReadAllText(file)); change(root); File.WriteAllText(file, root.ToString()); }
+        object Curve(string name) => engine.FanCurves.Cast<object>().First(c => ((IFanCurveId)c).Name == name);
+
+        // 1. The GPU curve's entry cannot be read: it is skipped with a warning, never deleted as "created later".
+        Edit(r => r["restorePoints"]![0]!["fanCurves"]!.First(e => (string?)e["key"] == "GPU")["type"] = "FanControl.Serializable.SerializableNoSuchCurve");
+        var gpu = (IConfigurable<ILinearFanCurveConfig>)Curve("GPU");
+        gpu.UpdateConfig(new SerializableLinearFanCurve(gpu.Config) { MinimumFanSpeed = 60 });
+        var bridge = new EngineBridge(engine, file);
+        check("restore points file: unreadable entry listed", bridge.RestorePoints()[0]?["unreadableEntries"]?.GetValue<int>() == 1, bridge.RestorePoints().ToJsonString());
+        var result = bridge.Restore(id);
+        check("restore: unreadable entry skipped with a warning, its live curve kept",
+            engine.FanCurves.Cast<IFanCurveId>().Any(c => c.Name == "GPU") && result["removedFanCurves"]!.AsArray().Count == 0
+            && result["warnings"]?.AsArray().Any(w => w!.GetValue<string>().Contains("'GPU'")) == true
+            && ((IConfigured<IMixFanCurveConfig>)Curve("Case mix")).Config.SelectedFanCurves.Select(c => c.Name).SequenceEqual(["CPU", "GPU"]), result.ToJsonString());
+        bridge.CreateRestorePoint("next");
+        check("restore points file: unreadable entry written back unchanged",
+            JObject.Parse(File.ReadAllText(file))["restorePoints"]![0]!["fanCurves"]!.Any(e => (string?)e["type"] == "FanControl.Serializable.SerializableNoSuchCurve" && e["config"] is JObject), "");
+
+        // 2. Saved by another FanControl version: refused unless forced.
+        Edit(r => r["restorePoints"]![1]!["fanControl"] = "1.0.0.0");
+        bridge = new EngineBridge(engine, file);
+        var other = bridge.RestorePoints()[1]!;
+        var refused = "";
+        try { bridge.Restore(other["id"]!.GetValue<string>()); } catch (FanControl.MCP.Mcp.ToolException e) { refused = e.Message; }
+        check("restore: restore point from another FanControl version refused without force",
+            other["savedByFanControl"]?.GetValue<string>() == "1.0.0.0" && refused.Contains("force=true"), refused);
+        var forced = bridge.Restore(other["id"]!.GetValue<string>(), force: true);
+        check("restore: restore point from another FanControl version restored with force", forced["restored"]?.GetValue<bool>() == true, forced.ToJsonString());
+
+        // 3. Oversized file: not parsed, set aside.
+        File.WriteAllText(file, "{\"restorePoints\":[],\"pad\":\"" + new string('x', RestorePointStore.MaxBytes) + "\"}");
+        var big = new EngineBridge(engine, file);
+        check("restore points file: an oversized file is set aside, not read", big.RestorePoints().Count == 0 && File.Exists(file + ".broken"), "");
     }
 
     private static SerializableSensorId Id(string id) => new() { Identifier = id };

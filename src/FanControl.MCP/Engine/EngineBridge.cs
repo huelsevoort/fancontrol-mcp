@@ -431,7 +431,7 @@ internal sealed class EngineBridge
             var now = DateTimeOffset.Now;
             var rp = new RestorePoint($"rp{RestorePointStore.NextNumber(list)}-{now:HHmmss}",
                 string.IsNullOrWhiteSpace(label) ? "restore point" : label, now, automatic,
-                snapshot.Controls, snapshot.Curves, snapshot.Sensors, snapshot.Hardware);
+                snapshot.Controls, snapshot.Curves, snapshot.Sensors, snapshot.Hardware, RestorePointStore.CurrentFanControlVersion);
             list.Add(rp);
             RestorePointStore.Trim(list);
             var json = rp.ToJson();
@@ -464,7 +464,8 @@ internal sealed class EngineBridge
         }
     }
 
-    public JsonObject Restore(string? id)
+    /// <param name="force">Also restore a restore point saved by another FanControl version.</param>
+    public JsonObject Restore(string? id, bool force = false)
     {
         RestorePoint rp;
         lock (_restoreLock)
@@ -473,6 +474,12 @@ internal sealed class EngineBridge
             rp = (id is null ? list.LastOrDefault() : list.FirstOrDefault(r => r.Id == id))
                  ?? throw new ToolException(id is null ? "No restore point exists yet." : $"Restore point '{id}' not found.");
         }
+        if (rp.FromOtherVersion && !force)
+            throw new ToolException($"Restore point '{rp.Id}' was saved by FanControl {rp.FanControlVersion ?? "(unknown version)"}, this is {RestorePointStore.CurrentFanControlVersion}. " +
+                                    "Settings this version added would get default values. Pass force=true to restore it anyway.");
+
+        // Entries whose saved config could not be read are skipped, but their keys stay in the snapshot (step 4).
+        string Unreadable(string what, RestoreEntry e) => $"{what} '{e.Key ?? "?"}' skipped: its saved config could not be read";
 
         // Match snapshot entries to the *current* engine objects by identity (control/sensor identifier, curve
         // name), never by object reference: FanControl rebuilds every control, curve and sensor object when a
@@ -487,16 +494,18 @@ internal sealed class EngineBridge
             // 0. Hardware temperature and fan sensors: only their settings (name, hidden); they cannot be created or removed.
             var liveHardware = HardwareSensorObjects().ToList();
             foreach (var e in rp.HardwareSensors)
-                if (FindLive(liveHardware, e.Target, e.Key, SensorKey) is { } live)
-                    Try(() => ApplyConfig(live, e.Config), $"sensor '{e.Key}'", skipped);
+                if (e.Config is not { } config) skipped.Add(Unreadable("sensor", e));
+                else if (FindLive(liveHardware, e.Target, e.Key, SensorKey) is { } live)
+                    Try(() => ApplyConfig(live, config), $"sensor '{e.Key}'", skipped);
 
             // 1. Find or recreate every custom sensor and curve before configuring any of them: a mix sensor or
             //    mix curve may be listed before the sensors/curves it reads, and FanControl's MixSensor throws
             //    when one of its sources does not exist yet.
             var liveSensors = _engine.CustomSensors.Cast<object>().ToList();
             var sensors = new List<(string Key, object Live, object Config)>();
-            foreach (var (target, key, kindName, config) in rp.Sensors)
+            foreach (var (target, key, kindName, entryConfig, _) in rp.Sensors)
             {
+                if (entryConfig is not { } config) { skipped.Add($"sensor '{key ?? "?"}' skipped: its saved config could not be read"); continue; }
                 var live = FindLive(liveSensors, target, key, SensorKey);
                 if (live is null && key is not null && Enum.TryParse<CustomSensorType>(kindName, out var kind))
                 {
@@ -511,8 +520,9 @@ internal sealed class EngineBridge
 
             var liveCurves = _engine.FanCurves.Cast<object>().ToList();
             var curves = new List<(string Key, object Live, object Config)>();
-            foreach (var (target, key, kindName, config) in rp.Curves)
+            foreach (var (target, key, kindName, entryConfig, _) in rp.Curves)
             {
+                if (entryConfig is not { } config) { skipped.Add($"fan curve '{key ?? "?"}' skipped: its saved config could not be read"); continue; }
                 var live = FindLive(liveCurves, target, key, CurveKey);
                 if (live is null && key is not null && Enum.TryParse<FanCurveType>(kindName, out var kind))
                 {
@@ -528,13 +538,14 @@ internal sealed class EngineBridge
             foreach (var (key, live, config) in sensors) Try(() => ApplyConfig(live, config), $"sensor '{key}'", skipped);
             foreach (var (key, live, config) in curves) Try(() => ApplyConfig(live, config), $"fan curve '{key}'", skipped);
             var liveControls = _engine.Controls.Cast<object>().ToList();
-            foreach (var (target, key, _, config) in rp.Controls)
+            foreach (var (target, key, _, entryConfig, _) in rp.Controls)
             {
-                if (FindLive(liveControls, target, key, SensorKey) is { } live) Try(() => ApplyConfig(live, config), $"control '{key}'", skipped);
+                if (entryConfig is not { } config) skipped.Add($"control '{key ?? "?"}' skipped: its saved config could not be read");
+                else if (FindLive(liveControls, target, key, SensorKey) is { } live) Try(() => ApplyConfig(live, config), $"control '{key}'", skipped);
                 else skipped.Add($"control '{key ?? "?"}' no longer exists");
             }
 
-            // 4. Remove what was created after the snapshot (by identity).
+            // 4. Remove what was created after the snapshot (by identity). Unreadable entries count as part of it.
             var keepCurves = rp.Curves.Select(c => c.Key).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var curve in _engine.FanCurves.Cast<object>().Where(c => CurveKey(c) is { } k && !keepCurves.Contains(k)).ToList())
             {
