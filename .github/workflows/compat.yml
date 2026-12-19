@@ -91,6 +91,7 @@ jobs:
         with:
           name: live-v${{ matrix.fancontrol }}
           path: .compat/*.png
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
 

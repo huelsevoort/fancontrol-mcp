@@ -132,6 +132,13 @@ function Show-Diagnostics([string]$app, [string]$what) {
     Get-ChildItem $app -Recurse -Include *.txt, *.log, *.json -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch '\\runtimes\\' -and $_.Name -notmatch '\.(deps|runtimeconfig)\.json$' } |
         ForEach-Object { Write-Host "----- $($_.FullName)"; Get-Content $_.FullName -Tail 80 -ErrorAction SilentlyContinue }
+    Get-Process FanControl, FanControl.Service -ErrorAction SilentlyContinue |
+        ForEach-Object { Write-Host "Running: $($_.ProcessName) (pid $($_.Id)), window '$($_.MainWindowTitle)'" }
+    foreach ($dir in "$env:LOCALAPPDATA\FanControl", "$env:APPDATA\FanControl", "$env:ProgramData\FanControl") {
+        if (Test-Path $dir) { Get-ChildItem $dir -Recurse | ForEach-Object { Write-Host "Found: $($_.FullName)" } }
+    }
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction SilentlyContinue |
+        Select-Object -First 5 | ForEach-Object { Write-Host "Event $($_.ProviderName): $($_.Message)" }
     Write-Host '::endgroup::'
     try {
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
