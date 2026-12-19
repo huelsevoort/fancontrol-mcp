@@ -29,7 +29,7 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
   optionally any [HWiNFO](#hwinfo-optional) reading (power, effective clocks, voltages, SSD/RAM temperatures)
 - Every change is applied in memory first, with restore points; nothing is written to your config until you agree
 - Local only: binds to `127.0.0.1`, checks `Origin`, optional bearer token, optional read-only mode
-- Tested with FanControl **V289** (.NET 10, desktop app) on Windows 11; the Windows service mode was last tested on V288
+- Tested with FanControl **V289** (.NET 10) on Windows 11, desktop app and Windows service
 
 > **Status:** early release. The engine access uses FanControl internals (see [How it works](#how-it-works)); a FanControl update can
 > break those tools until the plugin is rebuilt. FanControl itself keeps running either way.
