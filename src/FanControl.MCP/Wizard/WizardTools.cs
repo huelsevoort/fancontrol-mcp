@@ -161,22 +161,34 @@ internal static class WizardTools
             }, Idempotent: false);
 
         yield return new McpTool("create_restore_point", "Create restore point",
-            "Snapshots all controls, fan curves and custom sensors in memory so later experiments can be undone with restore_restore_point.",
+            "Snapshots all controls, fan curves and custom sensors so later experiments can be undone with restore_restore_point. " +
+            "Kept across FanControl restarts (newest 20; automatic ones from measurements and baselines are dropped first).",
             Schema.Object(("label", Schema.String("Short description."), false)),
             ReadOnly: false,
             a => Engine().CreateRestorePoint(Arg.OptString(a, "label") ?? "manual"), Idempotent: false);
 
-        yield return new McpTool("list_restore_points", "List restore points", "Restore points of this FanControl session (newest last).",
+        yield return new McpTool("list_restore_points", "List restore points", "Saved restore points, also from before a FanControl restart (newest last). automatic=true: created by a measurement or baseline.",
             Schema.Object(), ReadOnly: true, _ => new JsonObject { ["restorePoints"] = Engine().RestorePoints() });
 
         yield return new McpTool("restore_restore_point", "Restore",
             "Returns controls, fan curves and custom sensors to a restore point and deletes curves/sensors created after it. The saved config file is not changed.",
-            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false)),
+            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false),
+                ("force", Schema.Boolean("Restore a restore point saved by another FanControl version (savedByFanControl in list_restore_points); its newer settings get defaults."), false)),
             ReadOnly: false,
             a =>
             {
                 RequireWrite();
-                return Engine().Restore(Arg.OptString(a, "id"));
+                return Engine().Restore(Arg.OptString(a, "id"), Arg.OptBool(a, "force") ?? false);
+            }, Destructive: true);
+
+        yield return new McpTool("delete_restore_point", "Delete restore point",
+            "Deletes one restore point. Fans, curves and sensors are not changed.",
+            Schema.Object(("id", Schema.String("Restore point id (list_restore_points)."), true)),
+            ReadOnly: false,
+            a =>
+            {
+                RequireWrite();
+                return Engine().DeleteRestorePoint(Arg.String(a, "id"));
             }, Destructive: true);
 
         yield return new McpTool("list_hardware_sensors", "List load/clock/power sensors",
@@ -215,7 +227,7 @@ internal static class WizardTools
                 ("temperature_sensors", new JsonObject
                 {
                     ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
-                    ["description"] = "Temperature sensor ids to record besides CPU and GPU (see list_temperatures with include_hidden). Default: every sensor a fan curve reads.",
+                    ["description"] = "Temperature sensor ids to record besides CPU and GPU (see list_temperatures with include_hidden), or [\"*\"] for all of them (for classify_sensors). Default: every sensor a fan curve reads.",
                 }, false)),
             ReadOnly: false,
             a => ctx.Recorder.Start(Arg.OptString(a, "phase") ?? "A baseline", Arg.OptIntOrNull(a, "interval_seconds") ?? 5, Arg.OptIntOrNull(a, "max_minutes") ?? 60,
@@ -237,6 +249,20 @@ internal static class WizardTools
                 ("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false),
                 ("file", Schema.String("A saved measurement: 'latest' or a file name like 'measurement-20261219-201500.csv' from the measurements folder."), false)),
             ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45, Arg.OptString(a, "file")));
+
+        yield return new McpTool("classify_sensors", "Classify temperature sensors",
+            "Tells what unnamed or unclear temperature sensors are, from a measurement with an idle, a CPU-load and a GPU-load phase. " +
+            "Record it first: start_measurement(phase='idle', temperature_sensors=['*'], interval_seconds=3), after 2-3 min mark_phase('cpu load') while the user runs a CPU-only " +
+            "stress test (Cinebench, Prime95), after 3-5 min mark_phase('gpu load') with a GPU-only load (FurMark, a game benchmark), 3-5 min later stop_measurement. " +
+            "Per sensor: class (follows_cpu, follows_gpu, follows_both = case/ambient-like, unresponsive, noisy, stuck, pseudo_sensor = constant round value such as a limit, invalid), " +
+            "rise under each load, noise, flags (constant, impossible_value, coarse_resolution, noisy), a role suggestion, confidence and whether it is usable as a fan curve source. " +
+            "Phases are found by name (idle/cpu/gpu, also Leerlauf, Prime, FurMark, game ...) or by recorded load; override with idle_phase/cpu_phase/gpu_phase.",
+            Schema.Object(
+                ("idle_phase", Schema.String("Label of the idle phase (default: detected)."), false),
+                ("cpu_phase", Schema.String("Label of the CPU-only load phase (default: detected)."), false),
+                ("gpu_phase", Schema.String("Label of the GPU-only load phase (default: detected)."), false)),
+            ReadOnly: true,
+            a => ctx.Recorder.Classify(Arg.OptString(a, "idle_phase"), Arg.OptString(a, "cpu_phase"), Arg.OptString(a, "gpu_phase")));
     }
 
     private static List<string>? SensorList(JsonObject a)

@@ -129,7 +129,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 - **Prompts**: `tune_fan_curves`, `diagnose_fan_noise`, `review_fan_setup` (read-only).
 - **Analyzer** (`analyze_fan_setup`): 0 % on CPU/pump/radiator fans, pumps below 60 %, curves that never or too late reach 100 %,
   unsmoothed CPU sources, radiator fans on CPU temperature, floors below the stall value, NVIDIA fans in the invalid 1–29 % range,
-  hot liquid, missing sources, forgotten manual overrides, missing calibration, unused curves.
+  hot liquid, missing sources, mix curves with missing inputs, forgotten manual overrides, missing calibration, unused curves.
 - **Research** with sources and confidence levels: [docs/research](docs/research/README.md).
 
 ## Tools
@@ -140,8 +140,8 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Control | `set_fan_speed`, `set_fan_automatic`, `set_control_enabled`, `set_hidden`, `set_virtual_sensor` |
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
 | Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
-| Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `analyze_fan_setup` |
-| Configs | `load_config`, `save_config` |
+| Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `delete_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `classify_sensors`, `analyze_fan_setup` |
+| Configs | `load_config`, `save_config` (optional `name` saves as a new config file, which becomes the active one; `overwrite` to replace) |
 | Knowledge | `get_fan_curve_guide` |
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.
@@ -165,6 +165,50 @@ also appended to a CSV file, one row per sample with `time`, `phase`, `gpu_limit
 - `hints` flags phases shorter than 10 minutes under load: a case needs ~10–15 minutes to heat-soak, so short phases read too cool.
 
 For logging without an MCP client, see `tools/fan-logger.ps1` below.
+
+Restore points survive a restart of FanControl or its service: they are kept in `Plugins\FanControl.MCP.restore-points.json`
+(each entry in FanControl's own config format). The newest 20 are kept; restore points the plugin creates itself
+(before a measurement or a baseline, `automatic: true`) are dropped before your own. Restoring matches controls,
+sensors and curves by id/name, so it also works after a restart.
+A restore point saved by another FanControl version is only restored with `force=true`; an entry that cannot be
+read is skipped with a warning and its live item is left alone.
+
+### Fan curves
+
+`create_fan_curve` and `update_fan_curve` handle these FanControl curve types (auto and sync curves are made in FanControl's UI):
+
+| Type | Settings |
+|---|---|
+| `graph` | `points`, `temperature_source`, hysteresis and response times |
+| `linear` | `min_temperature`, `max_temperature`, `min_speed`, `max_speed`, `temperature_source`, hysteresis and response times |
+| `flat` | `percent` |
+| `mix` | `curves` (names of at least 2 existing curves) and `function` (`Max`, `Min`, `Average`, `Sum`, `Subtract`), e.g. Max of a CPU/GPU curve with RAM and SSD curves. A mix curve cannot include itself or form a cycle through other mix curves. |
+| `trigger` | `idle_temperature`, `load_temperature`, `idle_speed`, `load_speed`, `temperature_source`, `response_time_up`, `response_time_down`: switches to the load speed at the load temperature and back to the idle speed below the idle temperature |
+
+Settings of another curve type are refused. `delete_fan_curve` refuses a curve that a control or a mix curve still uses.
+
+### Classifying unknown sensors
+
+Motherboards often expose unnamed sensors ("Temperature #3"), some of them constants or garbage. `classify_sensors` tells them apart from
+a short measurement: `start_measurement(phase="idle", temperature_sensors=["*"])`, then `mark_phase("cpu load")` during a CPU-only stress test
+and `mark_phase("gpu load")` during a GPU-only load. Per sensor it reports the rise under each load, noise, a class (`follows_cpu`,
+`follows_gpu`, `follows_both` = case/ambient-like, `unresponsive`, `noisy`, `stuck`, `pseudo_sensor` for constant round values such as
+limits, `invalid` for impossible values), a role suggestion, a confidence and whether the sensor is usable as a fan curve source.
+The heuristics (thresholds: rise ≥ 2 °C and twice the noise, noise ≥ 1.5 °C/sample, plausible range −10…125 °C) are documented in
+`Wizard/SensorClassifier.cs`.
+
+### Smaller answers
+
+On large setups `get_snapshot` and `list_fan_curves` return a lot of JSON. They, and `list_temperatures`, `list_fans` and
+`list_controls`, take two optional arguments; without them the output is unchanged:
+
+- `filter`: only items whose name (or original name) contains the text, case-insensitive, or whose id equals it,
+  e.g. `{"filter": "gpu"}`. In `get_snapshot` it applies to every section.
+- `detail`: `"full"` (default) or `"short"`. Short keeps per item only id, name (plus `originalName` when renamed),
+  value/current %, enabled, mode (manual/automatic), manual % and fan curve; for curves name, type, current output and what the
+  curve depends on: temperature `source` (graph, linear, trigger, auto), `curves` and `mixFunction` (mix), `control` (sync). In `get_snapshot`, short also leaves out the constant DIMM limit pseudo-sensors ("Thermal Sensor High
+  Limit" and the like, hardware sensors whose name ends in "Limit") and reports how many in `omittedLimitSensors`; with a
+  `filter` they stay in.
 
 ### Virtual sensors
 

@@ -77,6 +77,13 @@ internal static class FanControlTools
             MinSpeed = Arg.OptIntOrNull(a, "min_speed"),
             MaxSpeed = Arg.OptIntOrNull(a, "max_speed"),
             Percent = Arg.OptFloat(a, "percent"),
+            Curves = a["curves"] is null ? null
+                : (a["curves"] as JsonArray ?? throw new ToolException("'curves' must be an array of fan curve names.")).Select(c => c?.ToString() ?? "").ToList(),
+            Function = Arg.OptString(a, "function"),
+            IdleTemperature = Arg.OptFloat(a, "idle_temperature"),
+            LoadTemperature = Arg.OptFloat(a, "load_temperature"),
+            IdleSpeed = Arg.OptIntOrNull(a, "idle_speed"),
+            LoadSpeed = Arg.OptIntOrNull(a, "load_speed"),
         };
     }
 
@@ -97,17 +104,27 @@ internal static class FanControlTools
                 ["required"] = new JsonArray("temperature", "percent"),
             },
         }, false),
-        ("temperature_source", Schema.String("Graph/linear: temperature sensor id (preferred) or name from list_temperatures."), false),
+        ("temperature_source", Schema.String("Graph/linear/trigger: temperature sensor id (preferred) or name from list_temperatures."), false),
         ("hysteresis_up", Schema.Number("Graph/linear: hysteresis in °C when rising (typ. 2-3, liquid 0.5-1)."), false),
         ("hysteresis_down", Schema.Number("Graph/linear: hysteresis in °C when falling."), false),
-        ("response_time_up", Schema.Integer("Graph/linear: seconds the temperature must stay above before speeding up (typ. 3-5).", 0, 60), false),
-        ("response_time_down", Schema.Integer("Graph/linear: seconds before slowing down (typ. 5-10).", 0, 60), false),
+        ("response_time_up", Schema.Integer("Graph/linear/trigger: seconds the temperature must stay above before speeding up (typ. 3-5).", 0, 60), false),
+        ("response_time_down", Schema.Integer("Graph/linear/trigger: seconds before slowing down (typ. 5-10).", 0, 60), false),
         ("ignore_hysteresis_at_limits", Schema.Boolean("Graph/linear: reach 0/100 % without hysteresis delay (recommended true)."), false),
         ("min_temperature", Schema.Number("Linear: temperature where the ramp starts."), false),
         ("max_temperature", Schema.Number("Linear: temperature where max_speed is reached."), false),
         ("min_speed", Schema.Integer("Linear: speed % below min_temperature.", 0, 100), false),
         ("max_speed", Schema.Integer("Linear: speed % at max_temperature.", 0, 100), false),
         ("percent", Schema.Number("Flat: constant speed %."), false),
+        ("curves", new JsonObject
+        {
+            ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["minItems"] = 2,
+            ["description"] = "Mix: names of the fan curves to combine (from list_fan_curves), e.g. a CPU/GPU curve plus RAM and SSD curves. No cycles through other mix curves.",
+        }, false),
+        ("function", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("Max", "Min", "Average", "Sum", "Subtract"), ["description"] = "Mix: how the curves' outputs are combined; Max (the default of a new mix curve) lets the neediest curve win." }, false),
+        ("idle_temperature", Schema.Number("Trigger: below this the curve drops back to idle_speed."), false),
+        ("load_temperature", Schema.Number("Trigger: at this temperature the curve switches to load_speed. Must be above idle_temperature."), false),
+        ("idle_speed", Schema.Integer("Trigger: speed % while idle.", 0, 100), false),
+        ("load_speed", Schema.Integer("Trigger: speed % under load (not below idle_speed).", 0, 100), false),
     ];
 
     public static IReadOnlyList<McpTool> Create(IEngineProvider engines, PluginSettings settings, IReadOnlyList<VirtualSensor> virtualSensors)
@@ -129,7 +146,36 @@ internal static class FanControlTools
             return arr;
         }
 
-        var includeHidden = Schema.Object(("include_hidden", Schema.Boolean("Also list sensors hidden in the FanControl UI. Default false."), false));
+        (string, JsonObject, bool) IncludeHiddenProp() => ("include_hidden", Schema.Boolean("Also list sensors hidden in the FanControl UI. Default false."), false);
+        (string, JsonObject, bool) FilterProp() => ("filter", Schema.String("Optional: only items whose name contains this text (case-insensitive) or whose id equals it."), false);
+        (string, JsonObject, bool) DetailProp() => ("detail", new JsonObject
+        {
+            ["type"] = "string", ["enum"] = new JsonArray(OutputShaping.Full, OutputShaping.Short),
+            ["description"] = "\"full\" (default): every field and config. \"short\": only id, name, type, current value, mode and assigned curve/source; much smaller.",
+        }, false);
+        JsonObject ListArgs() => Schema.Object(IncludeHiddenProp(), FilterProp(), DetailProp());
+
+        JsonArray Sensors(JsonArray all, JsonObject a, bool omitLimits, JsonObject? report)
+        {
+            var items = OutputShaping.Filter(all, Arg.OptString(a, "filter"));
+            if (!OutputShaping.IsShort(Arg.OptString(a, "detail"))) return items;
+            // Limit pseudo-sensors are dropped only when nothing was asked for by name.
+            var shortItems = OutputShaping.ShortSensors(items, omitLimits && Arg.OptString(a, "filter") is null, out var omitted);
+            if (omitted > 0 && report is not null) report["omittedLimitSensors"] = omitted;
+            return shortItems;
+        }
+
+        JsonArray ControlsOut(JsonArray all, JsonObject a)
+        {
+            var items = OutputShaping.Filter(all, Arg.OptString(a, "filter"));
+            return OutputShaping.IsShort(Arg.OptString(a, "detail")) ? OutputShaping.ShortControls(items) : items;
+        }
+
+        JsonArray CurvesOut(JsonArray all, JsonObject a)
+        {
+            var items = OutputShaping.Filter(all, Arg.OptString(a, "filter"));
+            return OutputShaping.IsShort(Arg.OptString(a, "detail")) ? OutputShaping.ShortCurves(items) : items;
+        }
 
         return
         [
@@ -154,40 +200,42 @@ internal static class FanControlTools
                 }),
 
             new McpTool("get_snapshot", "Snapshot of all sensors",
-                "One-call overview: all visible temperatures (incl. custom sensors), fan speeds (RPM), controls with their current %, mode and fan curve, plus the plugin's virtual sensors. Start here. include_hidden adds the items hidden in FanControl's UI (marked hidden: true).",
-                includeHidden, ReadOnly: true,
+                "One-call overview: all visible temperatures (incl. custom sensors), fan speeds (RPM), controls with their current %, mode and fan curve, plus the plugin's virtual sensors. Start here. include_hidden adds the items hidden in FanControl's UI (marked hidden: true). " +
+                "filter narrows every section to matching names/ids. detail \"short\" keeps only id, name, value, mode and curve per item and leaves out the constant DIMM limit pseudo-sensors (e.g. \"Thermal Sensor High Limit\"; their count is in omittedLimitSensors) unless a filter is given.",
+                ListArgs(), ReadOnly: true,
                 a =>
                 {
                     var e = Engine();
                     var all = Arg.Bool(a, "include_hidden");
-                    return new JsonObject
-                    {
-                        ["temperatures"] = e.Temperatures(all),
-                        ["fans"] = e.Fans(all),
-                        ["controls"] = e.Controls(all),
-                        ["virtualSensors"] = VirtualJson(),
-                    };
+                    var limits = new JsonObject();
+                    var o = new JsonObject { ["temperatures"] = Sensors(e.Temperatures(all), a, omitLimits: true, limits) };
+                    if (limits["omittedLimitSensors"] is { } omitted) o["omittedLimitSensors"] = omitted.DeepClone();
+                    o["fans"] = Sensors(e.Fans(all), a, omitLimits: false, null);
+                    o["controls"] = ControlsOut(e.Controls(all), a);
+                    o["virtualSensors"] = OutputShaping.Filter(VirtualJson(), Arg.OptString(a, "filter"));
+                    return o;
                 }),
 
             new McpTool("list_temperatures", "List temperature sensors",
-                "All temperature sensors known to FanControl (hardware sensors and custom sensors such as mix/offset/average) with current value in °C.",
-                includeHidden, ReadOnly: true,
-                a => new JsonObject { ["temperatures"] = Engine().Temperatures(Arg.Bool(a, "include_hidden")) }),
+                "All temperature sensors known to FanControl (hardware sensors and custom sensors such as mix/offset/average) with current value in °C. Optional filter by name/id and detail \"short\" (no custom sensor configs).",
+                ListArgs(), ReadOnly: true,
+                a => new JsonObject { ["temperatures"] = Sensors(Engine().Temperatures(Arg.Bool(a, "include_hidden")), a, omitLimits: false, null) }),
 
             new McpTool("list_fans", "List fan speed sensors",
-                "All fan/pump speed sensors (RPM) known to FanControl.",
-                includeHidden, ReadOnly: true,
-                a => new JsonObject { ["fans"] = Engine().Fans(Arg.Bool(a, "include_hidden")) }),
+                "All fan/pump speed sensors (RPM) known to FanControl. Optional filter by name/id and detail \"short\".",
+                ListArgs(), ReadOnly: true,
+                a => new JsonObject { ["fans"] = Sensors(Engine().Fans(Arg.Bool(a, "include_hidden")), a, omitLimits: false, null) }),
 
             new McpTool("list_controls", "List fan controls",
-                "All controls (fan/pump outputs) with id, name, current output %, enabled state, manual vs. automatic mode, manual value, selected fan curve and tuning (step up/down, start/stop, minimum).",
-                includeHidden, ReadOnly: true,
-                a => new JsonObject { ["controls"] = Engine().Controls(Arg.Bool(a, "include_hidden")) }),
+                "All controls (fan/pump outputs) with id, name, current output %, enabled state, manual vs. automatic mode, manual value, selected fan curve and tuning (step up/down, start/stop, minimum). Optional filter by name/id; detail \"short\" drops the tuning fields.",
+                ListArgs(), ReadOnly: true,
+                a => new JsonObject { ["controls"] = ControlsOut(Engine().Controls(Arg.Bool(a, "include_hidden")), a) }),
 
             new McpTool("list_fan_curves", "List fan curves",
-                "All fan curves with type (graph, linear, flat, mix, sync, trigger, auto), their current output and full settings (temperature source, points, hysteresis ...).",
-                Schema.Object(), ReadOnly: true,
-                _ => new JsonObject { ["fanCurves"] = Engine().FanCurves() }),
+                "All fan curves with type (graph, linear, flat, mix, sync, trigger, auto), their current output and full settings (temperature source, points, hysteresis ...). " +
+                "Optional filter (curve name contains it, case-insensitive); detail \"short\" keeps only name, type, current output and what the curve depends on (source, mixed curves + mixFunction, synced control).",
+                Schema.Object(FilterProp(), DetailProp()), ReadOnly: true,
+                a => new JsonObject { ["fanCurves"] = CurvesOut(Engine().FanCurves(), a) }),
 
             new McpTool("set_fan_speed", "Set fixed fan speed",
                 "Switches a control to manual mode with a fixed speed in percent. Not persisted until save_config. Use set_fan_automatic to give control back to the fan curve.",
@@ -244,7 +292,7 @@ internal static class FanControlTools
                 }, Destructive: true),
 
             new McpTool("list_configs", "List configurations",
-                "Lists the FanControl configuration files (profiles) and marks the active one.",
+                "Lists the FanControl configuration files (profiles) and marks the active one. save_config with a name creates a new one.",
                 Schema.Object(), ReadOnly: true,
                 _ => new JsonObject { ["configs"] = Engine().Configs() }),
 
@@ -259,12 +307,16 @@ internal static class FanControlTools
                 }, Destructive: true),
 
             new McpTool("save_config", "Save configuration",
-                "Writes the current in-memory fan configuration (controls, fan curves, custom sensors, sensor names, including manual speeds set via MCP) to the active configuration file. FanControl's window and hardware-library settings in that file are kept as they are.",
-                Schema.Object(), ReadOnly: false,
-                _ =>
+                "Writes the current in-memory fan configuration (controls, fan curves, custom sensors, sensor names, including manual speeds set via MCP) to the active configuration file. FanControl's window and hardware-library settings in that file are kept as they are. "
+                + "With 'name' it saves as a new configuration file in FanControl's config folder instead (e.g. 'Silent' -> 'Silent.json'), copying the window and hardware-library settings from the active file, and that new file becomes the active configuration (like FanControl's own 'Save as'); the previously active file stays unchanged on disk. An existing file is only replaced with overwrite: true.",
+                Schema.Object(
+                    ("name", Schema.String("Optional file name to save as, without folders, e.g. 'Silent' or 'Silent.json'. Omit to save to the active file."), false),
+                    ("overwrite", Schema.Boolean("Replace an existing configuration file of that name. Default false."), false)),
+                ReadOnly: false,
+                a =>
                 {
                     RequireWrite();
-                    return Engine().SaveConfig();
+                    return Engine().SaveConfig(Arg.OptString(a, "name"), Arg.Bool(a, "overwrite"));
                 }, Destructive: true),
 
             new McpTool("get_fan_curve_guide", "Fan curve best practices",
@@ -282,7 +334,7 @@ internal static class FanControlTools
                 }),
 
             new McpTool("update_fan_curve", "Edit fan curve",
-                "Changes an existing graph, linear or flat fan curve: points, temperature source, hysteresis and response times (graph/linear), min/max temperature and speed (linear) or percent (flat). Only given fields change. Validated: points sorted, speeds 0-100 and non-decreasing. Takes effect immediately, persisted only by save_config. Confirm with the user first.",
+                "Changes an existing graph, linear, flat, mix or trigger fan curve: points, temperature source, hysteresis and response times (graph/linear), min/max temperature and speed (linear), percent (flat), curves and function (mix) or idle/load temperature and speed, temperature source and response times (trigger). Only given fields change; fields of another curve type are refused. Validated: points sorted, speeds 0-100 and non-decreasing, mix inputs exist and form no cycle. Takes effect immediately, persisted only by save_config. Confirm with the user first.",
                 Schema.Object([("name", Schema.String("Name of the fan curve (from list_fan_curves)."), true), .. CurveProperties()]),
                 ReadOnly: false,
                 a =>
@@ -292,10 +344,10 @@ internal static class FanControlTools
                 }),
 
             new McpTool("create_fan_curve", "Create fan curve",
-                "Creates a new graph, linear or flat fan curve with the given settings. Assign it to controls with set_fan_automatic (fan_curve). Persisted only by save_config.",
+                "Creates a new graph, linear, flat, mix or trigger fan curve with the given settings. A mix curve needs 'curves' (e.g. Max of a CPU/GPU curve and RAM/SSD curves); a trigger curve switches between idle_speed and load_speed at idle/load_temperature. Assign it to controls with set_fan_automatic (fan_curve). Persisted only by save_config.",
                 Schema.Object([
                     ("name", Schema.String("Unique name for the new curve."), true),
-                    ("type", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("graph", "linear", "flat"), ["description"] = "Curve type; graph is the most flexible." }, true),
+                    ("type", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("graph", "linear", "flat", "mix", "trigger"), ["description"] = "Curve type; graph is the most flexible, mix combines existing curves, trigger switches between two speeds." }, true),
                     .. CurveProperties()]),
                 ReadOnly: false,
                 a =>
