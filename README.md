@@ -65,7 +65,7 @@ Then connect your AI client (below) and say *"Set up my fans"* or run the `setup
 
 | FanControl | Plugin release | Notes |
 |---|---|---|
-| V289 (.NET 10) | 1.2.0 | tested in desktop mode; service mode last tested on V288 |
+| V289 (.NET 10) | 1.2.0 | tested in desktop and service mode |
 | V285–V288 (.NET 10) | [1.1.0](https://github.com/huelsevoort/fancontrol-mcp/releases/tag/v1.1.0) | V289 changed an internal type the plugin reads |
 | newer than V289 | untested | may work; if not, see below |
 | .NET Framework 4.8 edition | none | cannot load the plugin, see above |
