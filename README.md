@@ -132,10 +132,12 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
   hot liquid, missing sources, forgotten manual overrides, missing calibration, unused curves.
 - **Research** with sources and confidence levels: [docs/research](docs/research/README.md).
 
-**Listening test** (optional, per fan): `listening_test` takes a restore point, steps one fan output through a few speeds (default 30/45/60/75/90 %)
+**Listening test** (optional, per fan): `listening_test` steps one fan output through a few speeds (default 30/45/60/75/90 %)
 and asks at each step whether it is *barely audible*, *acceptable* or *loud* (a form where the client supports elicitation, otherwise a question in chat).
-It never goes below the fan's stop value + 5 % (pumps: 60 %), never sets CPU/GPU/pump/radiator fans below their current curve while the component is warm,
-stops at the first "loud" and restores the previous settings at the end (also on cancel or after 10 minutes without an answer). The thresholds are saved
+It never goes below the fan's stop value + 5 %, the configured `minimumManualPercent` or 60 % for pumps, and never sets CPU/GPU/pump/radiator fans below
+their current curve while the component is warm. While it runs, the component temperature is checked every 3 s and the test stops ~10 °C below the
+no-loss temperature. It stops at the first "loud" and puts only the tested control back as it was (enabled state, manual % or its curve) at the end,
+on cancel, on error, on a temperature rise and after 10 minutes without an answer; a restore point is taken as an extra safety net. The thresholds are saved
 as `fans[].noise` in the profile; the planner then keeps each curve at or below *acceptable* below the component's no-loss temperature (*barely audible*
 in the light-load range) and still reaches 100 % at the limit.
 

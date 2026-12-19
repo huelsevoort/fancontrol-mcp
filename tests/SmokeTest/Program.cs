@@ -142,7 +142,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); CurveStyleTests(); ListeningSafetyTests(); }
 
     if (remote is not null && args.Contains("--elicit")) await ElicitationTest();
 
@@ -773,6 +773,103 @@ void CurveStyleTests()
         && deState["steps"]![0]!["questions"]!.AsArray().First(q => q!["id"]!.ToString() == "goal.curveStyle")!["prompt"]!.ToString() == "Welchen Kurvenstil bevorzugst du?");
 }
 
+// Listening test safety: only the tested control is restored, on cancel, error, timeout and temperature rise; never throws in the guard.
+void ListeningSafetyTests()
+{
+    var temps = JsonNode.Parse("""[{"id":"/amdcpu/0/temperature/2","name":"Core (Tctl/Tdie)","origin":"AMD Ryzen 5 9600X","value":50}]""")!.AsArray();
+    var detection = FanControl.MCP.Wizard.HardwareDetector.Detect(temps, new JsonArray(), new JsonArray(), [], []);
+    var profile = JsonNode.Parse("""{"fans":[{"controlId":"c/cpu","position":"cpu_cooler"},{"controlId":"c/front","position":"front"}]}""")!.AsObject();
+    var logs = new List<string>();
+    var clock = new DateTime(2026, 1, 1, 12, 0, 0);
+    (FanControl.MCP.Wizard.WizardContext Ctx, FakeListeningEngine Engine) Setup()
+    {
+        var c = new FanControl.MCP.Wizard.WizardContext(new FanControl.MCP.Wizard.SystemProfile(profile.DeepClone().AsObject()), new FanControl.MCP.Wizard.MeasurementRecorder(() => null, _ => { })) { Log = logs.Add };
+        var e = new FakeListeningEngine();
+        e.State["c/cpu"] = (true, false, 0);
+        e.State["c/front"] = (true, false, 0);
+        return (c, e);
+    }
+    JsonObject Run(FanControl.MCP.Wizard.WizardContext c, FakeListeningEngine e, string action, string? control = null, string? rating = null, int minimum = 0)
+        => FanControl.MCP.Wizard.ListeningTest.Run(c, e, detection, action, control, null, rating, 1, "en", minimum, () => clock, startGuardTimer: false);
+
+    // cancel: the control goes back to its curve
+    var (ctx, eng) = Setup();
+    var first = Run(ctx, eng, "start", "c/cpu");
+    Check("listening safety: start sets first speed", first["status"]?.ToString() == "waiting_for_rating" && eng.State["c/cpu"] == (true, true, 30), $"{first} {eng.State["c/cpu"]}");
+    var cancelled = Run(ctx, eng, "cancel");
+    Check("listening safety: cancel restores the control", eng.State["c/cpu"].Manual == false && ctx.Listening is null && cancelled["restored"]?.GetValue<bool>() == true, eng.State["c/cpu"].ToString());
+
+    // previous state is restored exactly (disabled, manual 55 %), other controls untouched
+    (ctx, eng) = Setup();
+    eng.State["c/front"] = (false, true, 55);
+    Run(ctx, eng, "start", "c/front");
+    Run(ctx, eng, "answer", rating: "acceptable");
+    Run(ctx, eng, "cancel");
+    Check("listening safety: previous manual % and disabled state restored", eng.State["c/front"] == (false, true, 55) && eng.State["c/cpu"] == (true, false, 0), eng.State["c/front"].ToString());
+
+    // error while stepping: control restored, session cleared, error surfaced
+    (ctx, eng) = Setup();
+    Run(ctx, eng, "start", "c/cpu");
+    eng.FailOnSetManualCall = eng.SetManualCalls + 1;
+    var threw = false;
+    try { Run(ctx, eng, "answer", rating: "barely_audible"); } catch (InvalidOperationException) { threw = true; }
+    Check("listening safety: error restores the control", threw && eng.State["c/cpu"].Manual == false && ctx.Listening is null, eng.State["c/cpu"].ToString());
+
+    // watchdog timeout (fake clock)
+    (ctx, eng) = Setup();
+    Run(ctx, eng, "start", "c/cpu");
+    var session = ctx.Listening!;
+    clock = clock.AddMinutes(9);
+    FanControl.MCP.Wizard.ListeningTest.Tick(session);
+    Check("listening safety: no timeout before 10 minutes", !session.Done && eng.State["c/cpu"].Manual);
+    clock = clock.AddMinutes(2);
+    FanControl.MCP.Wizard.ListeningTest.Tick(session);
+    var late = Run(ctx, eng, "answer", rating: "acceptable");
+    Check("listening safety: timeout restores, late answer reports it", session.Done && eng.State["c/cpu"].Manual == false && late["reason"]?.ToString() == "timeout" && ctx.Listening is null, late.ToJsonString());
+
+    // temperature rise on a component fan
+    (ctx, eng) = Setup();
+    Run(ctx, eng, "start", "c/cpu");
+    session = ctx.Listening!;
+    eng.CpuTemp = session.GuardLimit - 5;
+    FanControl.MCP.Wizard.ListeningTest.Tick(session);
+    Check("listening safety: guard on the CPU sensor, quiet below the limit", session.GuardSensorId == "/amdcpu/0/temperature/2" && !session.Done && session.GuardLimit < 85, $"{session.GuardSensorId} {session.GuardLimit}");
+    eng.CpuTemp = session.GuardLimit + 1;
+    FanControl.MCP.Wizard.ListeningTest.Tick(session);
+    Check("listening safety: temperature rise stops and restores", session.Done && session.StopReason == "temperature" && eng.State["c/cpu"].Manual == false);
+    (ctx, eng) = Setup();
+    Run(ctx, eng, "start", "c/front");
+    Check("listening safety: case fan has no temperature guard", ctx.Listening!.GuardSensorId is null);
+    Run(ctx, eng, "cancel");
+
+    // restore failures inside the guard never throw (thread-pool timer) and are logged
+    (ctx, eng) = Setup();
+    Run(ctx, eng, "start", "c/cpu");
+    session = ctx.Listening!;
+    eng.FailRestore = true;
+    clock = clock.AddMinutes(11);
+    var guardThrew = false;
+    try { FanControl.MCP.Wizard.ListeningTest.Tick(session); } catch { guardThrew = true; }
+    Check("listening safety: failing restore in the guard does not throw, is logged", !guardThrew && session.Done && logs.Any(l => l.Contains("could not be handed back")), string.Join(" | ", logs.TakeLast(2)));
+    eng.FailRestore = false;
+
+    // configured minimum manual % is honoured
+    (ctx, eng) = Setup();
+    Run(ctx, eng, "start", "c/front", minimum: 40);
+    Check("listening safety: minimumManualPercent respected", eng.State["c/front"].Pct == 40 && ctx.Listening!.Speeds.Min() == 40, string.Join(",", ctx.Listening!.Speeds));
+    Run(ctx, eng, "cancel");
+
+    // complete run: thresholds saved, control restored
+    (ctx, eng) = Setup();
+    Run(ctx, eng, "start", "c/front");
+    Run(ctx, eng, "answer", rating: "barely_audible");
+    Run(ctx, eng, "answer", rating: "acceptable");
+    var done = Run(ctx, eng, "answer", rating: "loud");
+    var saved = ctx.Profile.Snapshot()["fans"]!.AsArray().First(f => f!["controlId"]!.ToString() == "c/front")!["noise"];
+    Check("listening safety: done saves thresholds and restores", done["status"]?.ToString() == "done" && saved?["barelyAudible"]?.GetValue<double>() == 30
+        && saved?["acceptable"]?.GetValue<double>() == 45 && saved?["loud"]?.GetValue<double>() == 60 && eng.State["c/front"].Manual == false, saved?.ToJsonString() ?? "");
+}
+
 // Issue #4: the applied plan must carry every planned setting, and the planner must not take fans below their stall value.
 void PlanApplyTests()
 {
@@ -910,4 +1007,33 @@ sealed class Container : IPluginSensorsContainer
     public List<IPluginControlSensor> ControlSensors { get; } = [];
     public List<IPluginSensor> FanSensors { get; } = [];
     public List<IPluginSensor> TempSensors { get; } = [];
+}
+
+sealed class FakeListeningEngine : FanControl.MCP.Wizard.IListeningEngine
+{
+    public Dictionary<string, (bool Enabled, bool Manual, int Pct)> State { get; } = new();
+    public double CpuTemp { get; set; } = 50;
+    public int SetManualCalls { get; private set; }
+    public int FailOnSetManualCall { get; set; } = -1;
+    public bool FailRestore { get; set; }
+
+    public JsonArray Controls() => new(State.Select(kv => (JsonNode)new JsonObject
+    {
+        ["id"] = kv.Key, ["name"] = kv.Key, ["stop"] = 15, ["currentPercent"] = 40,
+        ["enabled"] = kv.Value.Enabled, ["manualControl"] = kv.Value.Manual, ["manualPercent"] = kv.Value.Pct,
+    }).ToArray());
+    public JsonArray Temperatures() => new(new JsonObject { ["id"] = "/amdcpu/0/temperature/2", ["value"] = CpuTemp });
+    public void SetManual(string controlId, int percent)
+    {
+        if (++SetManualCalls == FailOnSetManualCall) throw new InvalidOperationException("engine failure");
+        if (FailRestore && State[controlId].Manual) throw new InvalidOperationException("restore failure");
+        State[controlId] = (true, true, percent);
+    }
+    public void SetAutomatic(string controlId)
+    {
+        if (FailRestore) throw new InvalidOperationException("restore failure");
+        State[controlId] = (State[controlId].Enabled, false, State[controlId].Pct);
+    }
+    public void SetEnabled(string controlId, bool enabled) => State[controlId] = (enabled, State[controlId].Manual, State[controlId].Pct);
+    public string? CreateRestorePoint(string label) => "rp-test";
 }

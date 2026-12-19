@@ -13,8 +13,11 @@ internal sealed class WizardContext(SystemProfile profile, MeasurementRecorder r
     public SystemProfile Profile { get; } = profile;
     public MeasurementRecorder Recorder { get; } = recorder;
     public Dictionary<string, JsonObject> Plans { get; } = new(StringComparer.Ordinal);
-    /// <summary>The running listening test (chat mode), if any.</summary>
+    /// <summary>The running listening test, if any (guarded by <see cref="ListeningGate"/>).</summary>
     public ListeningTest.Session? Listening { get; set; }
+    public object ListeningGate { get; } = new();
+    /// <summary>FanControl's log (background guards must never throw).</summary>
+    public Action<string> Log { get; init; } = _ => { };
 }
 
 /// <summary>MCP tools for the guided setup, hardware detection, restore points and load measurements.</summary>
@@ -148,9 +151,10 @@ internal static class WizardTools
             }, Destructive: true, Idempotent: false);
 
         yield return new McpTool("listening_test", "Listening test",
-            "Guided listening test for one fan output: creates a restore point, steps the control through a few speeds (default 30/45/60/75/90 %, " +
-            "never below the fan's stop value + 5 %, pumps never below 60 %, CPU/GPU/pump/radiator fans never below their current curve while the component is warm) " +
-            "and asks the user per step whether it is barely audible, acceptable or loud (stops at the first 'loud'). Restores the previous settings at the end and " +
+            "Guided listening test for one fan output: steps the control through a few speeds (default 30/45/60/75/90 %, never below the fan's stop value + 5 %, " +
+            "the configured minimum manual %, pumps never below 60 %, CPU/GPU/pump/radiator fans never below their current curve while the component is warm; " +
+            "the component temperature is watched and the test stops ~10 °C below its no-loss temperature) and asks the user per step whether it is barely audible, " +
+            "acceptable or loud (stops at the first 'loud'). Puts the tested control back as it was at the end (also on cancel, error, or after 10 minutes without an answer) and " +
             "saves the thresholds to the profile (fans[].noise); propose_baseline_config then caps the curves' quiet range with them and still reaches 100 % at the limit. " +
             "With forms (MCP elicitation) one call runs the whole test; otherwise start returns a question: ask it in chat and send the answer with action=answer.",
             Schema.Object(LanguageArg(),
@@ -166,8 +170,8 @@ internal static class WizardTools
                 var lang = Lang(a);
                 var speeds = (a["speeds"] as JsonArray)?.Select(n => n is JsonValue v && v.TryGetValue<int>(out var i) ? i : throw new ToolException("'speeds' must contain integers.")).ToList();
                 var e = Engine();
-                return ListeningTest.Run(ctx, e, Detect(e), Arg.OptString(a, "action") ?? "start", Arg.OptString(a, "control_id"), speeds,
-                    Arg.OptString(a, "rating"), Arg.OptIntOrNull(a, "settle_seconds") ?? 5, lang);
+                return ListeningTest.Run(ctx, new BridgeListeningEngine(e), Detect(e), Arg.OptString(a, "action") ?? "start", Arg.OptString(a, "control_id"), speeds,
+                    Arg.OptString(a, "rating"), Arg.OptIntOrNull(a, "settle_seconds") ?? 5, lang, settings.MinimumManualPercent);
             }, Idempotent: false);
 
         yield return new McpTool("create_mix_sensor", "Create mix sensor",
