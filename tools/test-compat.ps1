@@ -18,8 +18,8 @@
     Then also start the real FanControl of the target version with the plugin in its Plugins folder, as a user installs it:
     first the desktop app, then (from V268 on) the Windows service. The SmokeTest runs against each one's MCP endpoint and
     checks that the plugin found FanControl's engine in that mode. Needs Windows and admin rights: FanControl loads its
-    hardware driver, the service is registered with sc.exe, and from V261 on the PawnIO driver FanControl ships is installed
-    if it is missing (FanControl otherwise waits for a click on its install dialog). Stops every FanControl it started.
+    hardware driver, the service is registered with sc.exe, and the PawnIO driver FanControl ships is installed if it is missing
+    (from V261 on, FanControl otherwise waits for a click on its install dialog before it loads plugins). Stops every FanControl it started.
     No fans are needed.
 
 .PARAMETER NoBuild
@@ -153,18 +153,25 @@ function Show-Diagnostics([string]$app, [string]$what) {
     } catch { Write-Host "No screenshot: $($_.Exception.Message)" }
 }
 
+# A fresh copy of the test: on V261-V267, the save_config tests above leave the run folder without SmokeTest's .json files.
+$liveRun = Join-Path $WorkDir "live-run-$FanControl"
+Remove-Item $liveRun -Recurse -Force -ErrorAction SilentlyContinue
+Copy-Item $build $liveRun -Recurse
+Copy-Item (Join-Path $targetFc '*.dll') $liveRun -Force
+
 function Invoke-LiveSmokeTest([string]$mode) {
-    dotnet (Join-Path $run 'SmokeTest.dll') $endpoint --expect-mode $mode | Out-Host
+    dotnet (Join-Path $liveRun 'SmokeTest.dll') $endpoint --expect-mode $mode | Out-Host
     return -not $LASTEXITCODE
 }
 
-# From V261 on, FanControl asks to install its PawnIO hardware driver before it loads plugins, and waits for a click. A user
-# has it installed after the first start; install it here the same way, from the setup FanControl ships, so no dialog waits.
+# Every supported version ships the PawnIO hardware driver and asks to install it on start (since V238, per its release
+# notes). From V261 on, that dialog comes before the plugins load and waits for a click. A user has the driver after the
+# first start; install it here the same way, from the setup this FanControl version ships, so no dialog waits.
 function Install-PawnIo {
     if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO') { return }
     $library = [System.Reflection.Assembly]::LoadFile((Join-Path $targetFc 'FanControl.Library.dll'))
     $resource = $library.GetManifestResourceNames() | Where-Object { $_ -like '*PawnIO_setup.exe' } | Select-Object -First 1
-    if (-not $resource) { Write-Host "FanControl V$FanControl ships no PawnIO driver (before V261)"; return }
+    if (-not $resource) { Write-Host "FanControl V$FanControl ships no PawnIO setup"; return }
     $setup = Join-Path $WorkDir 'PawnIO_setup.exe'
     $stream = $library.GetManifestResourceStream($resource)
     $file = [System.IO.File]::Create($setup)
