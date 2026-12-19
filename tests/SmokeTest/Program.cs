@@ -679,6 +679,71 @@ void SaveConfigTests()
     {
         Directory.Delete(dir, recursive: true);
     }
+
+    // save_config(name): a new file with the engine's in-memory section and the active file's other sections; the new
+    // file becomes the active config, the old file stays as it was. Never SavePartialConfig(key, fileName), which
+    // would store the file name as the section's value.
+    dir = Directory.CreateTempSubdirectory("fcmcp-saveas-").FullName;
+    try
+    {
+        var path = Path.Combine(dir, "userConfig_final.json");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "service-mode-config.json"), path);
+        var before = File.ReadAllText(path);
+        var beforeJson = JsonNode.Parse(before)!.AsObject();
+
+        var state = new FanControl.Domain.ApplicationState("userConfig.json", new Newtonsoft.Json.JsonSerializerSettings { Formatting = Newtonsoft.Json.Formatting.Indented }, new NullLogger(), "287");
+        Check("save_config(name): config folder", state.ChangeConfigFolder(dir));
+        var engine = Newtonsoft.Json.Linq.JObject.Parse(before)["FanControl"]!;
+        using var registration = state.RegisterToConfig("FanControl", () => engine);
+        Check("save_config(name): config loads", state.Load("userConfig_final.json"));
+        engine["TemperatureSensors"]![0]!["NickName"] = "Renamed for v2";
+
+        string Name(string n) => FanControl.MCP.Engine.EngineBridge.ConfigFileName(n);
+        Check("save_config(name): appends .json", Name("v2") == "v2.json" && Name("Silent.JSON") == "Silent.JSON");
+        foreach (var bad in new[] { "", "  ", "..", "sub/v2", @"sub\v2", @"..\v2", "C:v2", "a|b" })
+        {
+            var refused = false;
+            try { Name(bad); } catch (FanControl.MCP.Mcp.ToolException) { refused = true; }
+            Check($"save_config(name): refuses '{bad}'", refused);
+        }
+
+        var saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "v2", overwrite: false);
+        var v2Path = Path.Combine(dir, "v2.json");
+        var v2 = File.Exists(v2Path) ? JsonNode.Parse(File.ReadAllText(v2Path))!.AsObject() : null;
+        Check("save_config(name): writes v2.json", saved == "v2.json" && v2 is not null, saved);
+        Check("save_config(name): new file is active", state.CurrentConfigFileName == "v2.json", state.CurrentConfigFileName);
+        Check("save_config(name): engine section is an object with the in-memory state",
+            v2?["FanControl"] is JsonObject && v2["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Renamed for v2",
+            v2?["FanControl"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): copies Sensors", JsonNode.DeepEquals(v2?["Sensors"], beforeJson["Sensors"]), v2?["Sensors"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): copies MainWindow", JsonNode.DeepEquals(v2?["MainWindow"], beforeJson["MainWindow"]), v2?["MainWindow"]?.ToJsonString() ?? "missing");
+        Check("save_config(name): keeps __VERSION__", v2?["__VERSION__"]?.ToString() == "287");
+        Check("save_config(name): old file unchanged", File.ReadAllText(path) == before);
+        Check("save_config(name): only the new file added", Directory.GetFiles(dir).Length == 2,
+            string.Join(", ", Directory.GetFiles(dir).Select(Path.GetFileName)));
+
+        // Back on the old file: an existing name is refused without overwrite and replaced with it.
+        Check("save_config(name): reload old file", state.Load("userConfig_final.json"));
+        engine["TemperatureSensors"]![0]!["NickName"] = "Overwritten";
+        var refusedExisting = false;
+        try { FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "V2.json", overwrite: false); }
+        catch (FanControl.MCP.Mcp.ToolException e) { refusedExisting = e.Message.Contains("overwrite"); }
+        Check("save_config(name): refuses existing file", refusedExisting && state.CurrentConfigFileName == "userConfig_final.json"
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Renamed for v2");
+        saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "V2.json", overwrite: true);
+        Check("save_config(name): overwrite replaces it", saved == "v2.json" && state.CurrentConfigFileName == "v2.json"
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Overwritten", saved);
+
+        // The active file's own name is a plain save.
+        engine["TemperatureSensors"]![0]!["NickName"] = "Same file";
+        saved = FanControl.MCP.Engine.EngineBridge.SaveEngineSectionAs(state, "v2", overwrite: false);
+        Check("save_config(name): active name is a plain save", saved == "v2.json" && Directory.GetFiles(dir).Length == 2
+            && JsonNode.Parse(File.ReadAllText(v2Path))?["FanControl"]?["TemperatureSensors"]?[0]?["NickName"]?.ToString() == "Same file", saved);
+    }
+    finally
+    {
+        Directory.Delete(dir, recursive: true);
+    }
 }
 
 // Issue #4: the applied plan must carry every planned setting, and the planner must not take fans below their stall value.
