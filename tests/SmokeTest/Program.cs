@@ -96,6 +96,12 @@ try
     var toolNames = tools?["result"]?["tools"]?.AsArray().Select(t => t?["name"]?.GetValue<string>()).ToList() ?? [];
     Check("tools/list", toolNames.Count >= 10, string.Join(", ", toolNames));
 
+    var toolList = tools?["result"]?["tools"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
+    bool HasArgs(string tool, params string[] names) =>
+        toolList.FirstOrDefault(t => t["name"]?.GetValue<string>() == tool)?["inputSchema"]?["properties"] is JsonObject p && names.All(p.ContainsKey);
+    Check("get_snapshot / list tools offer filter + detail", HasArgs("get_snapshot", "include_hidden", "filter", "detail") && HasArgs("list_fan_curves", "filter", "detail")
+        && HasArgs("list_temperatures", "filter", "detail") && HasArgs("list_fans", "filter", "detail") && HasArgs("list_controls", "filter", "detail"));
+
     var unknown = await Rpc("does/not/exist");
     Check("unknown method -> -32601", unknown?["error"]?["code"]?.GetValue<int>() == -32601);
 
