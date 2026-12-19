@@ -84,12 +84,12 @@ jobs:
           path: .compat/build
       - name: Run the V257 build on V${{ matrix.fancontrol }}, then in the real FanControl
         shell: pwsh
-        run: ./tools/test-compat.ps1 -FanControl ${{ matrix.fancontrol }} -NoBuild -Live
-      - name: Keep screenshots of a failed live test
+        run: ./tools/test-compat.ps1 -FanControl ${{ matrix.fancontrol }} -NoBuild -StartFanControl
+      - name: Keep screenshots of a failed start test
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: live-v${{ matrix.fancontrol }}
+          name: start-v${{ matrix.fancontrol }}
           path: .compat/*.png
           include-hidden-files: true
           if-no-files-found: ignore

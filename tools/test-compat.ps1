@@ -14,7 +14,7 @@
 .PARAMETER BuildAgainst
     Version to compile against. Default 257, as releases. "latest" shows whether the source still compiles on the newest one.
 
-.PARAMETER Live
+.PARAMETER StartFanControl
     Then also start the real FanControl of the target version with the plugin in its Plugins folder, as a user installs it:
     first the desktop app, then (from V268 on) the Windows service. The SmokeTest runs against each one's MCP endpoint and
     checks that the plugin found FanControl's engine in that mode. Needs Windows and admin rights: FanControl loads its
@@ -33,13 +33,13 @@
 .EXAMPLE
     ./tools/test-compat.ps1 -FanControl latest -BuildAgainst latest
 .EXAMPLE
-    ./tools/test-compat.ps1 -FanControl 289 -Live
+    ./tools/test-compat.ps1 -FanControl 289 -StartFanControl
 #>
 param(
     [Parameter(Mandatory)][string]$FanControl,
     [string]$BuildAgainst = '257',
     [switch]$NoBuild,
-    [switch]$Live,
+    [switch]$StartFanControl,
     [string]$WorkDir
 )
 
@@ -100,9 +100,9 @@ dotnet (Join-Path $run 'SmokeTest.dll')
 if ($LASTEXITCODE) { throw "SmokeTest failed on FanControl V$FanControl." }
 Write-Host "SmokeTest passed: plugin built against $built, run on V$FanControl. Plugin DLL: $build\FanControl.MCP.dll"
 
-if (-not $Live) { return }
+if (-not $StartFanControl) { return }
 
-# ---------------------------------------------------------------- live: the real FanControl loads the plugin
+# ---------------------------------------------------------------- start test: the real FanControl loads the plugin
 $port = 48620
 $endpoint = "http://127.0.0.1:$port/mcp"
 $serviceName = 'FanControl.Service'
@@ -154,13 +154,13 @@ function Show-Diagnostics([string]$app, [string]$what) {
 }
 
 # A fresh copy of the test: on V261-V267, the save_config tests above leave the run folder without SmokeTest's .json files.
-$liveRun = Join-Path $WorkDir "live-run-$FanControl"
-Remove-Item $liveRun -Recurse -Force -ErrorAction SilentlyContinue
-Copy-Item $build $liveRun -Recurse
-Copy-Item (Join-Path $targetFc '*.dll') $liveRun -Force
+$startRun = Join-Path $WorkDir "start-run-$FanControl"
+Remove-Item $startRun -Recurse -Force -ErrorAction SilentlyContinue
+Copy-Item $build $startRun -Recurse
+Copy-Item (Join-Path $targetFc '*.dll') $startRun -Force
 
-function Invoke-LiveSmokeTest([string]$mode) {
-    dotnet (Join-Path $liveRun 'SmokeTest.dll') $endpoint --expect-mode $mode | Out-Host
+function Invoke-StartedSmokeTest([string]$mode) {
+    dotnet (Join-Path $startRun 'SmokeTest.dll') $endpoint --expect-mode $mode | Out-Host
     return -not $LASTEXITCODE
 }
 
@@ -194,7 +194,7 @@ $failed = @()
 # Desktop app
 Write-Host "Starting FanControl V$FanControl (desktop app)"
 $proc = Start-Process (Join-Path $app 'FanControl.exe') -ArgumentList '--minimized' -PassThru
-$ok = (Wait-Engine 'desktop') -and (Invoke-LiveSmokeTest 'desktop')
+$ok = (Wait-Engine 'desktop') -and (Invoke-StartedSmokeTest 'desktop')
 if (-not $ok) { Show-Diagnostics $app 'desktop'; $failed += 'desktop app' }
 Start-Process (Join-Path $app 'FanControl.exe') -ArgumentList '--exit' -Wait -ErrorAction SilentlyContinue
 if (-not $proc.WaitForExit(30000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
@@ -208,7 +208,7 @@ if (-not (Test-Path $serviceExe)) {
     Write-Host "Starting FanControl V$FanControl (Windows service)"
     sc.exe create $serviceName binPath= "`"$serviceExe`"" start= demand obj= LocalSystem | Out-Host
     sc.exe start $serviceName | Out-Host
-    $ok = (Wait-Engine 'service') -and (Invoke-LiveSmokeTest 'service')
+    $ok = (Wait-Engine 'service') -and (Invoke-StartedSmokeTest 'service')
     if (-not $ok) { sc.exe query $serviceName | Out-Host; Show-Diagnostics $app 'service'; $failed += 'Windows service' }
     sc.exe stop $serviceName | Out-Host
     Start-Sleep -Seconds 5
@@ -216,5 +216,5 @@ if (-not (Test-Path $serviceExe)) {
     sc.exe delete $serviceName | Out-Host
 }
 
-if ($failed) { throw "Live test failed on FanControl V${FanControl}: $($failed -join ', ')." }
-Write-Host "Live test passed: the real FanControl V$FanControl loaded the plugin and it found the engine."
+if ($failed) { throw "Start test failed on FanControl V${FanControl}: $($failed -join ', ')." }
+Write-Host "Start test passed: the real FanControl V$FanControl loaded the plugin and it found the engine."
