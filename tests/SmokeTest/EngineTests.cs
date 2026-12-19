@@ -79,6 +79,92 @@ static class EngineTests
         OrderAndFailureTests(check, load);
         KindTests(check);
         HiddenTests(check, load);
+        RestorePointPersistenceTests.Run(check, load);
+        MixTriggerTests(check, load);
+    }
+
+    /// <summary>create_fan_curve / update_fan_curve for mix and trigger curves on the real engine, the delete guard and restore points.</summary>
+    private static void MixTriggerTests(Action<string, bool, string> check, MethodInfo load)
+    {
+        var engine = new FanControlEngine(Stub.Of<IComputerAccessLayer>(), Stub.Of<IApplicationState>(), Stub.Of<IApplicationClock>(), Stub.Of<ILogger>());
+        load.Invoke(engine, [new SerializableFanControlConfig
+        {
+            CustomSensors = [new SerializableTimeAverageSensor { Identifier = "Time/CPU avg", NickName = "CPU avg", SelectedTime = 10, SelectedTempSource = new SerializableSensorId { Identifier = "/cpu/temp" } }],
+            FanCurves =
+            [
+                new SerializableGraphFanCurve { Name = "CPU", SelectedTempSource = new SerializableSensorId { Identifier = "Time/CPU avg" } },
+                new SerializableFlatFanCurve { Name = "RAM", Percent = 30 },
+                new SerializableFlatFanCurve { Name = "SSD", Percent = 35 },
+            ],
+        }]);
+        var bridge = new EngineBridge(engine);
+        object? Curve(string n) => engine.FanCurves.Cast<object>().FirstOrDefault(c => ((IFanCurveId)c).Name == n);
+        string Error(Action a) { try { a(); return ""; } catch (FanControl.MCP.Mcp.ToolException e) { return e.Message; } }
+        string[] Inputs(string n) => ((IConfigured<IMixFanCurveConfig>)Curve(n)!).Config.SelectedFanCurves.Select(c => c.Name).ToArray();
+        bridge.CreateRestorePoint("before mix");
+
+        var mix = bridge.CreateFanCurve("Case", "mix", new FanCurveChange { Curves = ["cpu", "RAM", "SSD"], Function = "max" });
+        check("mix curve: created with inputs and function", Curve("Case") is IConfigured<IMixFanCurveConfig> m && m.Config.SelectedMixFunction == MixFunction.Max
+            && Inputs("Case").SequenceEqual(["CPU", "RAM", "SSD"]) && mix["config"]?["selectedFanCurves"]?.AsArray().Count == 3, mix.ToJsonString());
+        bridge.UpdateFanCurve("Case", new FanCurveChange { Function = "Average", Curves = ["CPU", "RAM"] });
+        check("mix curve: function and inputs updated", ((IConfigured<IMixFanCurveConfig>)Curve("Case")!).Config.SelectedMixFunction == MixFunction.Average && Inputs("Case").SequenceEqual(["CPU", "RAM"]), string.Join(", ", Inputs("Case")));
+
+        var missing = Error(() => bridge.CreateFanCurve("Bad", "mix", new FanCurveChange { Curves = ["CPU", "No such"] }));
+        var noInputs = Error(() => bridge.CreateFanCurve("Bad", "mix", new FanCurveChange { Function = "Max" }));
+        var badFn = Error(() => bridge.CreateFanCurve("Bad", "mix", new FanCurveChange { Curves = ["CPU", "RAM"], Function = "Median" }));
+        var wrongField = Error(() => bridge.CreateFanCurve("Bad", "mix", new FanCurveChange { Curves = ["CPU", "RAM"], Points = [new(30, 20), new(60, 60)] }));
+        check("mix curve: unknown input, no inputs, bad function and graph fields refused, nothing created",
+            missing.Contains("not found") && noInputs.Contains("needs 'curves'") && badFn.Contains("Subtract") && wrongField.Contains("points") && Curve("Bad") is null,
+            string.Join(" | ", missing, noInputs, badFn, wrongField));
+
+        var self = Error(() => bridge.UpdateFanCurve("Case", new FanCurveChange { Curves = ["CPU", "case"] }));
+        bridge.CreateFanCurve("Outer", "mix", new FanCurveChange { Curves = ["Case", "SSD"] });
+        var cycle = Error(() => bridge.UpdateFanCurve("Case", new FanCurveChange { Curves = ["CPU", "Outer"] }));
+        check("mix curve: itself and cycles refused", self.Contains("itself") && cycle.Contains("Case -> Outer -> Case") && Inputs("Case").SequenceEqual(["CPU", "RAM"]), self + " | " + cycle);
+
+        var inUse = Error(() => bridge.DeleteFanCurve("RAM"));
+        var mixInUse = Error(() => bridge.DeleteFanCurve("Case"));
+        check("delete_fan_curve: refused while a mix curve uses it", inUse.Contains("Case") && mixInUse.Contains("Outer") && Curve("RAM") is not null, inUse + " | " + mixInUse);
+
+        var trig = bridge.CreateFanCurve("Burst", "trigger", new FanCurveChange
+        {
+            TemperatureSource = "CPU avg", IdleTemperature = 45, LoadTemperature = 70, IdleSpeed = 25, LoadSpeed = 80, ResponseTimeUp = 4, ResponseTimeDown = 12,
+        });
+        var tc = ((IConfigured<ITriggerFanCurveConfig>)Curve("Burst")!).Config;
+        check("trigger curve: created with source, temperatures, speeds and response times",
+            tc.SelectedTempSource?.Identifier == "Time/CPU avg" && tc.IdleTemperature == 45 && tc.LoadTemperature == 70 && tc.IdleFanSpeed == 25 && tc.LoadFanSpeed == 80
+            && tc.ResponseTimeConfig.ResponseTimeUp == 4 && tc.ResponseTimeConfig.ResponseTimeDown == 12 && trig["config"]?["loadFanSpeed"]?.GetValue<long>() == 80, trig.ToJsonString());
+        bridge.UpdateFanCurve("Burst", new FanCurveChange { LoadSpeed = 100, ResponseTimeDown = 20 });
+        tc = ((IConfigured<ITriggerFanCurveConfig>)Curve("Burst")!).Config;
+        check("trigger curve: update keeps the rest", tc.LoadFanSpeed == 100 && tc.IdleFanSpeed == 25 && tc.ResponseTimeConfig.ResponseTimeUp == 4 && tc.ResponseTimeConfig.ResponseTimeDown == 20, "");
+        var order = Error(() => bridge.UpdateFanCurve("Burst", new FanCurveChange { IdleTemperature = 75 }));
+        var speeds = Error(() => bridge.UpdateFanCurve("Burst", new FanCurveChange { IdleSpeed = 100, LoadSpeed = 50 }));
+        var hyst = Error(() => bridge.UpdateFanCurve("Burst", new FanCurveChange { HysteresisUp = 2 }));
+        var badCreate = Error(() => bridge.CreateFanCurve("Bad trigger", "trigger", new FanCurveChange { IdleTemperature = 80, LoadTemperature = 60 }));
+        check("trigger curve: idle >= load, decreasing speeds and hysteresis refused, nothing left behind",
+            order.Contains("below load_temperature") && speeds.Contains("idle_speed") && hyst.Contains("hysteresis") && badCreate.Contains("below load_temperature")
+            && Curve("Bad trigger") is null && ((IConfigured<ITriggerFanCurveConfig>)Curve("Burst")!).Config.IdleTemperature == 45,
+            string.Join(" | ", order, speeds, hyst, badCreate));
+        var ambiguous = Error(() => EngineBridge.ResolveCurveName(["CPU", "cpu", "RAM"], "Cpu"));
+        check("mix curve: names differing only in case resolved exactly or refused clearly",
+            EngineBridge.ResolveCurveName(["CPU", "cpu"], "cpu") == "cpu" && EngineBridge.ResolveCurveName(["CPU", "RAM"], "ram") == "RAM" && ambiguous.Contains("differ only in case"), ambiguous);
+        var trigOnGraph = Error(() => bridge.UpdateFanCurve("CPU", new FanCurveChange { LoadSpeed = 50 }));
+        check("graph curve: trigger/mix fields refused", trigOnGraph.Contains("idle/load"), trigOnGraph);
+
+        // Restore points: the new curves are removed by an earlier restore point and recreated by a later one.
+        bridge.CreateRestorePoint("with mix and trigger");
+        engine.RemoveFanCurve((IFanCurveId)Curve("Outer")!);
+        engine.RemoveFanCurve((IFanCurveId)Curve("Case")!);
+        engine.RemoveFanCurve((IFanCurveId)Curve("Burst")!);
+        var result = bridge.Restore(null);
+        tc = (Curve("Burst") as IConfigured<ITriggerFanCurveConfig>)?.Config!;
+        check("restore: deleted mix and trigger curves recreated with their settings",
+            Curve("Case") is IConfigured<IMixFanCurveConfig> && Inputs("Case").SequenceEqual(["CPU", "RAM"]) && Inputs("Outer").SequenceEqual(["Case", "SSD"])
+            && tc is { LoadFanSpeed: 100, IdleTemperature: 45 } && tc.ResponseTimeConfig.ResponseTimeDown == 20 && result["warnings"] is null, result.ToJsonString());
+        var first = bridge.RestorePoints().OfType<JsonObject>().First()["id"]!.GetValue<string>();
+        result = bridge.Restore(first);
+        check("restore: mix and trigger curves created after the snapshot removed",
+            Curve("Case") is null && Curve("Outer") is null && Curve("Burst") is null && result["warnings"] is null, result.ToJsonString());
     }
 
     /// <summary>set_hidden on the real engine: curves (incl. Auto) and custom sensors, undone by a restore point.</summary>

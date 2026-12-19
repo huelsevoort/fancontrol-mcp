@@ -77,6 +77,13 @@ internal static class FanControlTools
             MinSpeed = Arg.OptIntOrNull(a, "min_speed"),
             MaxSpeed = Arg.OptIntOrNull(a, "max_speed"),
             Percent = Arg.OptFloat(a, "percent"),
+            Curves = a["curves"] is null ? null
+                : (a["curves"] as JsonArray ?? throw new ToolException("'curves' must be an array of fan curve names.")).Select(c => c?.ToString() ?? "").ToList(),
+            Function = Arg.OptString(a, "function"),
+            IdleTemperature = Arg.OptFloat(a, "idle_temperature"),
+            LoadTemperature = Arg.OptFloat(a, "load_temperature"),
+            IdleSpeed = Arg.OptIntOrNull(a, "idle_speed"),
+            LoadSpeed = Arg.OptIntOrNull(a, "load_speed"),
         };
     }
 
@@ -97,17 +104,27 @@ internal static class FanControlTools
                 ["required"] = new JsonArray("temperature", "percent"),
             },
         }, false),
-        ("temperature_source", Schema.String("Graph/linear: temperature sensor id (preferred) or name from list_temperatures."), false),
+        ("temperature_source", Schema.String("Graph/linear/trigger: temperature sensor id (preferred) or name from list_temperatures."), false),
         ("hysteresis_up", Schema.Number("Graph/linear: hysteresis in °C when rising (typ. 2-3, liquid 0.5-1)."), false),
         ("hysteresis_down", Schema.Number("Graph/linear: hysteresis in °C when falling."), false),
-        ("response_time_up", Schema.Integer("Graph/linear: seconds the temperature must stay above before speeding up (typ. 3-5).", 0, 60), false),
-        ("response_time_down", Schema.Integer("Graph/linear: seconds before slowing down (typ. 5-10).", 0, 60), false),
+        ("response_time_up", Schema.Integer("Graph/linear/trigger: seconds the temperature must stay above before speeding up (typ. 3-5).", 0, 60), false),
+        ("response_time_down", Schema.Integer("Graph/linear/trigger: seconds before slowing down (typ. 5-10).", 0, 60), false),
         ("ignore_hysteresis_at_limits", Schema.Boolean("Graph/linear: reach 0/100 % without hysteresis delay (recommended true)."), false),
         ("min_temperature", Schema.Number("Linear: temperature where the ramp starts."), false),
         ("max_temperature", Schema.Number("Linear: temperature where max_speed is reached."), false),
         ("min_speed", Schema.Integer("Linear: speed % below min_temperature.", 0, 100), false),
         ("max_speed", Schema.Integer("Linear: speed % at max_temperature.", 0, 100), false),
         ("percent", Schema.Number("Flat: constant speed %."), false),
+        ("curves", new JsonObject
+        {
+            ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["minItems"] = 2,
+            ["description"] = "Mix: names of the fan curves to combine (from list_fan_curves), e.g. a CPU/GPU curve plus RAM and SSD curves. No cycles through other mix curves.",
+        }, false),
+        ("function", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("Max", "Min", "Average", "Sum", "Subtract"), ["description"] = "Mix: how the curves' outputs are combined; Max (the default of a new mix curve) lets the neediest curve win." }, false),
+        ("idle_temperature", Schema.Number("Trigger: below this the curve drops back to idle_speed."), false),
+        ("load_temperature", Schema.Number("Trigger: at this temperature the curve switches to load_speed. Must be above idle_temperature."), false),
+        ("idle_speed", Schema.Integer("Trigger: speed % while idle.", 0, 100), false),
+        ("load_speed", Schema.Integer("Trigger: speed % under load (not below idle_speed).", 0, 100), false),
     ];
 
     public static IReadOnlyList<McpTool> Create(IEngineProvider engines, PluginSettings settings, IReadOnlyList<VirtualSensor> virtualSensors)
@@ -317,7 +334,7 @@ internal static class FanControlTools
                 }),
 
             new McpTool("update_fan_curve", "Edit fan curve",
-                "Changes an existing graph, linear or flat fan curve: points, temperature source, hysteresis and response times (graph/linear), min/max temperature and speed (linear) or percent (flat). Only given fields change. Validated: points sorted, speeds 0-100 and non-decreasing. Takes effect immediately, persisted only by save_config. Confirm with the user first.",
+                "Changes an existing graph, linear, flat, mix or trigger fan curve: points, temperature source, hysteresis and response times (graph/linear), min/max temperature and speed (linear), percent (flat), curves and function (mix) or idle/load temperature and speed, temperature source and response times (trigger). Only given fields change; fields of another curve type are refused. Validated: points sorted, speeds 0-100 and non-decreasing, mix inputs exist and form no cycle. Takes effect immediately, persisted only by save_config. Confirm with the user first.",
                 Schema.Object([("name", Schema.String("Name of the fan curve (from list_fan_curves)."), true), .. CurveProperties()]),
                 ReadOnly: false,
                 a =>
@@ -327,10 +344,10 @@ internal static class FanControlTools
                 }),
 
             new McpTool("create_fan_curve", "Create fan curve",
-                "Creates a new graph, linear or flat fan curve with the given settings. Assign it to controls with set_fan_automatic (fan_curve). Persisted only by save_config.",
+                "Creates a new graph, linear, flat, mix or trigger fan curve with the given settings. A mix curve needs 'curves' (e.g. Max of a CPU/GPU curve and RAM/SSD curves); a trigger curve switches between idle_speed and load_speed at idle/load_temperature. Assign it to controls with set_fan_automatic (fan_curve). Persisted only by save_config.",
                 Schema.Object([
                     ("name", Schema.String("Unique name for the new curve."), true),
-                    ("type", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("graph", "linear", "flat"), ["description"] = "Curve type; graph is the most flexible." }, true),
+                    ("type", new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("graph", "linear", "flat", "mix", "trigger"), ["description"] = "Curve type; graph is the most flexible, mix combines existing curves, trigger switches between two speeds." }, true),
                     .. CurveProperties()]),
                 ReadOnly: false,
                 a =>

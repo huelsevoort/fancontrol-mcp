@@ -23,7 +23,8 @@ internal sealed class EngineBridge
     private readonly object? _engineLock;
     private readonly ISensorProvider? _sensorProvider;
 
-    public EngineBridge(IFanControlEngine engine)
+    /// <param name="restorePointFile">Where restore points are kept across restarts; null keeps them in memory only.</param>
+    public EngineBridge(IFanControlEngine engine, string? restorePointFile = null, Action<string>? log = null)
     {
         _engine = engine;
         _state = GetField<IApplicationState>(engine, "_state");
@@ -31,6 +32,7 @@ internal sealed class EngineBridge
         // The computer access layer knows every backend sensor, including load, clock and power sensors
         // that FanControl does not show in its UI.
         _sensorProvider = GetField<ISensorProvider>(engine, "_computerAccessLayer");
+        _restorePointStore = new RestorePointStore(restorePointFile, RestorePointStore.SettingsFrom(_state), log);
     }
 
     public bool CanManageConfigs => _state is not null;
@@ -264,8 +266,11 @@ internal sealed class EngineBridge
     public JsonObject UpdateFanCurve(string curveName, FanCurveChange change)
     {
         var curve = FindCurve(curveName);
-        var source = change.TemperatureSource is null ? null : new SerializableSensorId { Identifier = ResolveTemperatureId(change.TemperatureSource) };
+        var name = ((IFanCurveId)curve).Name;
         change.Validate();
+        change.CheckFieldsFor(CurveKind(curve) ?? throw new ToolException($"Editing curves of type {curve.GetType().Name} is not supported (graph, linear, flat, mix and trigger are). Edit it in the FanControl UI."));
+        var source = change.TemperatureSource is null ? null : new SerializableSensorId { Identifier = ResolveTemperatureId(change.TemperatureSource) };
+        var mixInputs = change.Curves is null ? null : ResolveMixInputs(name, change.Curves);
 
         OnFanControlThread(() =>
         {
@@ -273,8 +278,6 @@ internal sealed class EngineBridge
             {
                 case IConfigurable<IGraphFanCurveConfig> graph:
                 {
-                    if (change.LinearOnlySet) throw new ToolException("min/max temperature and speed apply to linear curves; use 'points' for graph curves.");
-                    if (change.Percent is not null) throw new ToolException("'percent' applies to flat curves only.");
                     var c = new SerializableGraphFanCurve(graph.Config);
                     if (change.Points is { } pts) c.Points = pts.Select(p => new System.Windows.Point(p.Temperature, p.Percent)).ToList();
                     if (source is not null) c.SelectedTempSource = source;
@@ -284,8 +287,6 @@ internal sealed class EngineBridge
                 }
                 case IConfigurable<ILinearFanCurveConfig> linear:
                 {
-                    if (change.Points is not null) throw new ToolException("Linear curves have no points; use min/max temperature and speed.");
-                    if (change.Percent is not null) throw new ToolException("'percent' applies to flat curves only.");
                     var c = new SerializableLinearFanCurve(linear.Config);
                     if (change.MinTemperature is { } tmin) c.MinimumTemperature = tmin;
                     if (change.MaxTemperature is { } tmax) c.MaximumTemperature = tmax;
@@ -300,8 +301,6 @@ internal sealed class EngineBridge
                 }
                 case IConfigurable<IFlatFanCurveConfig> flat:
                 {
-                    if (change.Points is not null || change.LinearOnlySet || source is not null || change.HysteresisSet)
-                        throw new ToolException("Flat curves only support 'percent'.");
                     var c = new SerializableFlatFanCurve
                     {
                         Name = flat.Config.Name,
@@ -312,13 +311,105 @@ internal sealed class EngineBridge
                     flat.UpdateConfig(c);
                     break;
                 }
+                case IConfigurable<IMixFanCurveConfig> mix:
+                {
+                    var c = new SerializableMixFanCurve(mix.Config);
+                    if (change.Function is { } fn) c.SelectedMixFunction = FanCurveChange.ParseMixFunction(fn);
+                    if (mixInputs is not null) c.SelectedFanCurves = mixInputs.Select(n => (IFanCurveId)new SerializableFanCurve { Name = n }).ToList();
+                    mix.UpdateConfig(c);
+                    break;
+                }
+                case IConfigurable<ITriggerFanCurveConfig> trigger:
+                {
+                    var c = new SerializableTriggerFanCurve(trigger.Config);
+                    if (change.IdleTemperature is { } idleT) c.IdleTemperature = idleT;
+                    if (change.LoadTemperature is { } loadT) c.LoadTemperature = loadT;
+                    if (change.IdleSpeed is { } idleS) c.IdleFanSpeed = idleS;
+                    if (change.LoadSpeed is { } loadS) c.LoadFanSpeed = loadS;
+                    if (c.IdleTemperature >= c.LoadTemperature) throw new ToolException("idle_temperature must be below load_temperature (the curve switches to load_speed at load_temperature and back to idle_speed below idle_temperature).");
+                    if (c.IdleFanSpeed > c.LoadFanSpeed) throw new ToolException("idle_speed must not exceed load_speed.");
+                    if (source is not null) c.SelectedTempSource = source;
+                    if (change.ResponseTimeUp is not null || change.ResponseTimeDown is not null)
+                        c.ResponseTimeConfig = new SerializableResponseTimeConfig(
+                            change.ResponseTimeUp ?? c.ResponseTimeConfig?.ResponseTimeUp ?? 3,
+                            change.ResponseTimeDown ?? c.ResponseTimeConfig?.ResponseTimeDown ?? 5);
+                    trigger.UpdateConfig(c);
+                    break;
+                }
                 default:
-                    throw new ToolException($"Editing curves of type {curve.GetType().Name} is not supported (graph, linear and flat are). Edit it in the FanControl UI.");
+                    throw new ToolException($"Editing curves of type {curve.GetType().Name} is not supported (graph, linear, flat, mix and trigger are). Edit it in the FanControl UI.");
             }
             return true;
         });
 
-        return FanCurves().OfType<JsonObject>().First(c => string.Equals(c["name"]?.GetValue<string>(), (curve as IFanCurveId)?.Name, StringComparison.Ordinal)).DeepClone().AsObject();
+        return FanCurves().OfType<JsonObject>().First(c => string.Equals(c["name"]?.GetValue<string>(), name, StringComparison.Ordinal)).DeepClone().AsObject();
+    }
+
+    /// <summary>The kind the curve tools call this curve (graph, linear, flat, mix, trigger), or null if they cannot edit it.</summary>
+    private static string? CurveKind(object curve) => curve switch
+    {
+        IConfigurable<IGraphFanCurveConfig> => "graph",
+        IConfigurable<ILinearFanCurveConfig> => "linear",
+        IConfigurable<IFlatFanCurveConfig> => "flat",
+        IConfigurable<IMixFanCurveConfig> => "mix",
+        IConfigurable<ITriggerFanCurveConfig> => "trigger",
+        _ => null,
+    };
+
+    /// <summary>
+    /// The exact names of the curves a mix curve called <paramref name="mixName"/> is to combine. Each must exist, and
+    /// none may be the mix curve itself or a mix curve that (directly or through other mix curves) reads it: FanControl
+    /// computes a mix curve from its inputs, so a cycle would never settle.
+    /// </summary>
+    private List<string> ResolveMixInputs(string mixName, IReadOnlyList<string> refs)
+    {
+        var (names, inputs) = Read(() =>
+        {
+            var all = _engine.FanCurves.Cast<object>().ToList();
+            return (all.OfType<IFanCurveId>().Select(c => c.Name).ToList(),
+                    // Curves whose names differ only in case (possible in FanControl's UI) share one entry with
+                    // the inputs of both, so the cycle check stays on the safe side.
+                    all.Where(c => c is IConfigured<IMixFanCurveConfig>)
+                       .GroupBy(c => ((IFanCurveId)c).Name, StringComparer.OrdinalIgnoreCase)
+                       .ToDictionary(g => g.Key, g => g.SelectMany(c => ((IConfigured<IMixFanCurveConfig>)c).Config.SelectedFanCurves?.Select(m => m.Name) ?? []).ToList(), StringComparer.OrdinalIgnoreCase));
+        });
+        var resolved = refs.Select(r => ResolveCurveName(names, r)).ToList();
+        if (resolved.Any(n => string.Equals(n, mixName, StringComparison.OrdinalIgnoreCase)))
+            throw new ToolException($"A mix curve cannot include itself ('{mixName}').");
+        inputs[mixName] = resolved;
+        if (FindMixCycle(mixName, inputs) is { } cycle)
+            throw new ToolException($"This would create a cycle of mix curves: {string.Join(" -> ", cycle)}.");
+        return resolved;
+    }
+
+    /// <summary>The exact name of an existing curve: an exact match first, else the only one that matches ignoring case.</summary>
+    internal static string ResolveCurveName(IReadOnlyList<string> names, string reference)
+    {
+        if (names.FirstOrDefault(n => string.Equals(n, reference, StringComparison.Ordinal)) is { } exact) return exact;
+        var matches = names.Where(n => string.Equals(n, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+        return matches.Count switch
+        {
+            1 => matches[0],
+            0 => throw new ToolException($"Fan curve '{reference}' not found. Available: {string.Join(", ", names)}"),
+            _ => throw new ToolException($"'{reference}' matches several fan curves that differ only in case ({string.Join(", ", matches.Select(m => $"'{m}'"))}); give the exact name or rename one in FanControl."),
+        };
+    }
+
+    /// <summary>A path start -> ... -> start through mix curve inputs, or null if there is none.</summary>
+    internal static List<string>? FindMixCycle(string start, IReadOnlyDictionary<string, List<string>> inputs)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<string>? Walk(string node, List<string> path)
+        {
+            if (!inputs.TryGetValue(node, out var next)) return null;
+            foreach (var n in next)
+            {
+                if (string.Equals(n, start, StringComparison.OrdinalIgnoreCase)) return [.. path, n];
+                if (visited.Add(n) && Walk(n, [.. path, n]) is { } found) return found;
+            }
+            return null;
+        }
+        return Walk(start, [start]);
     }
 
     public JsonObject CreateFanCurve(string name, string type, FanCurveChange initial)
@@ -326,18 +417,37 @@ internal sealed class EngineBridge
         if (string.IsNullOrWhiteSpace(name)) throw new ToolException("A name is required.");
         if (Read(() => _engine.FanCurves.Cast<object>().OfType<IFanCurveId>().Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))))
             throw new ToolException($"A fan curve named '{name}' already exists.");
-        var curveType = type.ToLowerInvariant() switch
+        var kind = type.ToLowerInvariant();
+        var curveType = kind switch
         {
             "graph" => FanCurveType.Graph,
             "linear" => FanCurveType.Linear,
             "flat" => FanCurveType.Flat,
-            _ => throw new ToolException("type must be graph, linear or flat. Mix/sync/trigger curves can be created in the FanControl UI."),
+            "mix" => FanCurveType.Mix,
+            "trigger" => FanCurveType.Trigger,
+            _ => throw new ToolException("type must be graph, linear, flat, mix or trigger. Auto and sync curves can be created in the FanControl UI."),
         };
-        if (initial.TemperatureSource is not null) ResolveTemperatureId(initial.TemperatureSource); // validate before creating
+        // Validate everything before creating, so a refused request leaves no half-made curve behind.
         initial.Validate();
+        initial.CheckFieldsFor(kind);
+        if (initial.TemperatureSource is not null) ResolveTemperatureId(initial.TemperatureSource);
+        if (curveType == FanCurveType.Mix)
+        {
+            if (initial.Curves is null) throw new ToolException("A mix curve needs 'curves': the names of the curves to combine.");
+            ResolveMixInputs(name, initial.Curves);
+        }
 
-        OnFanControlThread(() => _engine.AddFanCurve(curveType, name));
-        return UpdateFanCurve(name, initial);
+        var created = OnFanControlThread(() => _engine.AddFanCurve(curveType, name));
+        try
+        {
+            return UpdateFanCurve(name, initial);
+        }
+        catch
+        {
+            // e.g. a trigger curve whose given idle temperature is above FanControl's default load temperature.
+            OnFanControlThread(() => { _engine.RemoveFanCurve((IFanCurveId)created); return true; });
+            throw;
+        }
     }
 
     public JsonObject CreateTimeAverageSensor(string name, string sourceRef, int seconds)
@@ -380,7 +490,7 @@ internal sealed class EngineBridge
             .Where(c => string.Equals((c as IConfigured<IControlConfig>)?.Config.SelectedFanCurve?.Name, curveName, StringComparison.OrdinalIgnoreCase))
             .Select(c => DisplayName(c)).ToList());
         var mixUsers = Read(() => _engine.FanCurves.Cast<object>()
-            .Where(c => (c as IConfigured<IFanCurveConfig>)?.Config is IMixFanCurveConfig mix && mix.SelectedFanCurves.Any(m => string.Equals(m.Name, curveName, StringComparison.OrdinalIgnoreCase)))
+            .Where(c => (c as IConfigured<IFanCurveConfig>)?.Config is IMixFanCurveConfig mix && mix.SelectedFanCurves?.Any(m => string.Equals(m.Name, curveName, StringComparison.OrdinalIgnoreCase)) == true)
             .Select(c => ((IFanCurveId)c).Name).ToList());
         if (users.Count > 0 || mixUsers.Count > 0)
             throw new ToolException($"'{curveName}' is still used by: {string.Join(", ", users.Concat(mixUsers))}. Assign another curve first.");
@@ -443,43 +553,86 @@ internal sealed class EngineBridge
 
     // ------------------------------------------------------------------ restore points
 
-    private readonly List<RestorePoint> _restorePoints = [];
+    private readonly RestorePointStore _restorePointStore;
+    private List<RestorePoint>? _restorePoints; // loaded from the store on first use
+    private readonly object _restoreLock = new();
+
+    private List<RestorePoint> RestorePointList()
+    {
+        if (_restorePoints is not null) return _restorePoints;
+        _restorePoints = _restorePointStore.Load();
+        RestorePointStore.Trim(_restorePoints);
+        return _restorePoints;
+    }
 
     /// <summary>
-    /// Snapshot of every control, fan curve and custom sensor configuration (in memory). Restoring brings the
+    /// Snapshot of every control, fan curve and custom sensor configuration, kept in memory and in
+    /// <see cref="RestorePointStore.FileName"/> next to the plugin, so it survives a restart. Restoring brings the
     /// running state back and deletes curves/sensors created afterwards. The saved config file is not touched.
+    /// <paramref name="automatic"/> marks restore points the plugin creates itself; they are evicted first.
     /// </summary>
-    public JsonObject CreateRestorePoint(string label)
+    public JsonObject CreateRestorePoint(string label, bool automatic = false)
     {
-        var rp = Read(() => new RestorePoint(
-            $"rp{_restorePoints.Count + 1}-{DateTime.Now:HHmmss}",
-            string.IsNullOrWhiteSpace(label) ? "restore point" : label,
-            DateTime.Now,
-            _engine.Controls.Cast<object>().Select(c => (c, Clone(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList(),
-            _engine.FanCurves.Cast<object>().Select(c => (c, Clone(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList(),
-            _engine.CustomSensors.Cast<object>().Select(c => (c, Clone(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList(),
-            HardwareSensorObjects().Select(c => (c, CloneHardware(GetProperty(c, "Config")))).Where(x => x.Item2 is not null).Select(x => (x.c, x.Item2!)).ToList()));
-        lock (_restorePoints)
+        var snapshot = Read(() => (
+            Controls: _engine.Controls.Cast<object>().Select(c => Entry(c, SensorKey(c), null, Clone(GetProperty(c, "Config")))).OfType<RestoreEntry>().ToList(),
+            Curves: _engine.FanCurves.Cast<object>().Select(c => Entry(c, CurveKey(c), TryGetCurveKind(c, out var k) ? k.ToString() : null, Clone(GetProperty(c, "Config")))).OfType<RestoreEntry>().ToList(),
+            Sensors: _engine.CustomSensors.Cast<object>().Select(c => Entry(c, SensorKey(c), TryGetSensorKind(c, out var k) ? k.ToString() : null, Clone(GetProperty(c, "Config")))).OfType<RestoreEntry>().ToList(),
+            Hardware: HardwareSensorObjects().Select(c => Entry(c, SensorKey(c), null, CloneHardware(GetProperty(c, "Config")))).OfType<RestoreEntry>().ToList()));
+        lock (_restoreLock)
         {
-            _restorePoints.Add(rp);
-            if (_restorePoints.Count > 10) _restorePoints.RemoveAt(0);
+            var list = RestorePointList();
+            var now = DateTimeOffset.Now;
+            var rp = new RestorePoint($"rp{RestorePointStore.NextNumber(list)}-{now:HHmmss}",
+                string.IsNullOrWhiteSpace(label) ? "restore point" : label, now, automatic,
+                snapshot.Controls, snapshot.Curves, snapshot.Sensors, snapshot.Hardware, RestorePointStore.CurrentFanControlVersion);
+            list.Add(rp);
+            RestorePointStore.Trim(list);
+            var json = rp.ToJson();
+            if (_restorePointStore.Save(list) is { } error) json["warning"] = error + " It is kept in memory until FanControl restarts.";
+            return json;
         }
-        return rp.ToJson();
     }
+
+    private static RestoreEntry? Entry(object target, string? key, string? kind, object? config)
+        => config is null ? null : new RestoreEntry(target, key, kind, config);
 
     public JsonArray RestorePoints()
     {
-        lock (_restorePoints) return new JsonArray(_restorePoints.Select(r => (JsonNode)r.ToJson()).ToArray());
+        lock (_restoreLock) return new JsonArray(RestorePointList().Select(r => (JsonNode)r.ToJson()).ToArray());
     }
 
-    public JsonObject Restore(string? id)
+    public string? RestorePointFile => _restorePointStore.FilePath;
+
+    public JsonObject DeleteRestorePoint(string id)
+    {
+        lock (_restoreLock)
+        {
+            var list = RestorePointList();
+            var rp = list.FirstOrDefault(r => r.Id == id) ?? throw new ToolException($"Restore point '{id}' not found.");
+            list.Remove(rp);
+            var json = rp.ToJson();
+            json["deleted"] = true;
+            if (_restorePointStore.Save(list) is { } error) json["warning"] = error;
+            return json;
+        }
+    }
+
+    /// <param name="force">Also restore a restore point saved by another FanControl version.</param>
+    public JsonObject Restore(string? id, bool force = false)
     {
         RestorePoint rp;
-        lock (_restorePoints)
+        lock (_restoreLock)
         {
-            rp = (id is null ? _restorePoints.LastOrDefault() : _restorePoints.FirstOrDefault(r => r.Id == id))
+            var list = RestorePointList();
+            rp = (id is null ? list.LastOrDefault() : list.FirstOrDefault(r => r.Id == id))
                  ?? throw new ToolException(id is null ? "No restore point exists yet." : $"Restore point '{id}' not found.");
         }
+        if (rp.FromOtherVersion && !force)
+            throw new ToolException($"Restore point '{rp.Id}' was saved by FanControl {rp.FanControlVersion ?? "(unknown version)"}, this is {RestorePointStore.CurrentFanControlVersion}. " +
+                                    "Settings this version added would get default values. Pass force=true to restore it anyway.");
+
+        // Entries whose saved config could not be read are skipped, but their keys stay in the snapshot (step 4).
+        string Unreadable(string what, RestoreEntry e) => $"{what} '{e.Key ?? "?"}' skipped: its saved config could not be read";
 
         // Match snapshot entries to the *current* engine objects by identity (control/sensor identifier, curve
         // name), never by object reference: FanControl rebuilds every control, curve and sensor object when a
@@ -493,20 +646,21 @@ internal sealed class EngineBridge
         {
             // 0. Hardware temperature and fan sensors: only their settings (name, hidden); they cannot be created or removed.
             var liveHardware = HardwareSensorObjects().ToList();
-            foreach (var (target, config) in rp.HardwareSensors)
-                if (FindLive(liveHardware, target, SensorKey(target), SensorKey) is { } live)
-                    Try(() => ApplyConfig(live, config), $"sensor '{SensorKey(target)}'", skipped);
+            foreach (var e in rp.HardwareSensors)
+                if (e.Config is not { } config) skipped.Add(Unreadable("sensor", e));
+                else if (FindLive(liveHardware, e.Target, e.Key, SensorKey) is { } live)
+                    Try(() => ApplyConfig(live, config), $"sensor '{e.Key}'", skipped);
 
             // 1. Find or recreate every custom sensor and curve before configuring any of them: a mix sensor or
             //    mix curve may be listed before the sensors/curves it reads, and FanControl's MixSensor throws
             //    when one of its sources does not exist yet.
             var liveSensors = _engine.CustomSensors.Cast<object>().ToList();
             var sensors = new List<(string Key, object Live, object Config)>();
-            foreach (var (target, config) in rp.Sensors)
+            foreach (var (target, key, kindName, entryConfig, _) in rp.Sensors)
             {
-                var key = SensorKey(target);
+                if (entryConfig is not { } config) { skipped.Add($"sensor '{key ?? "?"}' skipped: its saved config could not be read"); continue; }
                 var live = FindLive(liveSensors, target, key, SensorKey);
-                if (live is null && key is not null && TryGetSensorKind(target, out var kind))
+                if (live is null && key is not null && Enum.TryParse<CustomSensorType>(kindName, out var kind))
                 {
                     live = Try(() => _engine.AddCustomSensor(kind, key[(key.IndexOf('/') + 1)..]), $"sensor '{key}'", skipped);
                     if (live is not null && !string.Equals(SensorKey(live), key, StringComparison.OrdinalIgnoreCase))
@@ -519,11 +673,11 @@ internal sealed class EngineBridge
 
             var liveCurves = _engine.FanCurves.Cast<object>().ToList();
             var curves = new List<(string Key, object Live, object Config)>();
-            foreach (var (target, config) in rp.Curves)
+            foreach (var (target, key, kindName, entryConfig, _) in rp.Curves)
             {
-                var key = CurveKey(target);
+                if (entryConfig is not { } config) { skipped.Add($"fan curve '{key ?? "?"}' skipped: its saved config could not be read"); continue; }
                 var live = FindLive(liveCurves, target, key, CurveKey);
-                if (live is null && key is not null && TryGetCurveKind(target, out var kind))
+                if (live is null && key is not null && Enum.TryParse<FanCurveType>(kindName, out var kind))
                 {
                     live = Try(() => _engine.AddFanCurve(kind, key), $"fan curve '{key}'", skipped);
                     if (live is not null) recreated.Add(key);
@@ -537,21 +691,21 @@ internal sealed class EngineBridge
             foreach (var (key, live, config) in sensors) Try(() => ApplyConfig(live, config), $"sensor '{key}'", skipped);
             foreach (var (key, live, config) in curves) Try(() => ApplyConfig(live, config), $"fan curve '{key}'", skipped);
             var liveControls = _engine.Controls.Cast<object>().ToList();
-            foreach (var (target, config) in rp.Controls)
+            foreach (var (target, key, _, entryConfig, _) in rp.Controls)
             {
-                var key = SensorKey(target);
-                if (FindLive(liveControls, target, key, SensorKey) is { } live) Try(() => ApplyConfig(live, config), $"control '{key}'", skipped);
+                if (entryConfig is not { } config) skipped.Add($"control '{key ?? "?"}' skipped: its saved config could not be read");
+                else if (FindLive(liveControls, target, key, SensorKey) is { } live) Try(() => ApplyConfig(live, config), $"control '{key}'", skipped);
                 else skipped.Add($"control '{key ?? "?"}' no longer exists");
             }
 
-            // 4. Remove what was created after the snapshot (by identity).
-            var keepCurves = rp.Curves.Select(c => CurveKey(c.Target)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // 4. Remove what was created after the snapshot (by identity). Unreadable entries count as part of it.
+            var keepCurves = rp.Curves.Select(c => c.Key).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var curve in _engine.FanCurves.Cast<object>().Where(c => CurveKey(c) is { } k && !keepCurves.Contains(k)).ToList())
             {
                 _engine.RemoveFanCurve((IFanCurveId)curve);
                 removedCurves.Add(((IFanCurveId)curve).Name);
             }
-            var keepSensors = rp.Sensors.Select(s => SensorKey(s.Target)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var keepSensors = rp.Sensors.Select(s => s.Key).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var sensor in _engine.CustomSensors.Cast<object>().Where(s => SensorKey(s) is { } k && !keepSensors.Contains(k)).ToList())
             {
                 _engine.RemoveCustomSensor((ISensorId)sensor);
@@ -585,8 +739,9 @@ internal sealed class EngineBridge
     private static string? CurveKey(object? o) => (o as IFanCurveId)?.Name;
     private static string? SensorKey(object? o) => (o as ISensorId)?.Identifier;
 
-    /// <summary>The snapshot object itself if it is still live, otherwise the live object with the same key.</summary>
-    internal static object? FindLive(IReadOnlyList<object> live, object snapshotTarget, string? key, Func<object?, string?> keyOf)
+    /// <summary>The snapshot object itself if it is still live, otherwise the live object with the same key (always the
+    /// case for a restore point loaded from disk, which has no snapshot object).</summary>
+    internal static object? FindLive(IReadOnlyList<object> live, object? snapshotTarget, string? key, Func<object?, string?> keyOf)
         => live.FirstOrDefault(o => ReferenceEquals(o, snapshotTarget))
            ?? (key is null ? null : live.FirstOrDefault(o => string.Equals(keyOf(o), key, StringComparison.OrdinalIgnoreCase)));
 
@@ -606,17 +761,6 @@ internal sealed class EngineBridge
         var name = target.GetType().Name;
         if (name.EndsWith(suffix, StringComparison.Ordinal)) name = name[..^suffix.Length];
         return Enum.TryParse(name, ignoreCase: false, out kind);
-    }
-
-    private sealed record RestorePoint(string Id, string Label, DateTime Created,
-        List<(object Target, object Config)> Controls, List<(object Target, object Config)> Curves, List<(object Target, object Config)> Sensors,
-        List<(object Target, object Config)> HardwareSensors)
-    {
-        public JsonObject ToJson() => new()
-        {
-            ["id"] = Id, ["label"] = Label, ["created"] = Created.ToString("HH:mm:ss"),
-            ["controls"] = Controls.Count, ["fanCurves"] = Curves.Count, ["customSensors"] = Sensors.Count, ["hardwareSensors"] = HardwareSensors.Count,
-        };
     }
 
     /// <summary>A hardware sensor's settings (name, hidden) copied with FanControl's own copy constructor. Only for hardware

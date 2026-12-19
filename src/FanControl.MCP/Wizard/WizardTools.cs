@@ -161,22 +161,34 @@ internal static class WizardTools
             }, Idempotent: false);
 
         yield return new McpTool("create_restore_point", "Create restore point",
-            "Snapshots all controls, fan curves and custom sensors in memory so later experiments can be undone with restore_restore_point.",
+            "Snapshots all controls, fan curves and custom sensors so later experiments can be undone with restore_restore_point. " +
+            "Kept across FanControl restarts (newest 20; automatic ones from measurements and baselines are dropped first).",
             Schema.Object(("label", Schema.String("Short description."), false)),
             ReadOnly: false,
             a => Engine().CreateRestorePoint(Arg.OptString(a, "label") ?? "manual"), Idempotent: false);
 
-        yield return new McpTool("list_restore_points", "List restore points", "Restore points of this FanControl session (newest last).",
+        yield return new McpTool("list_restore_points", "List restore points", "Saved restore points, also from before a FanControl restart (newest last). automatic=true: created by a measurement or baseline.",
             Schema.Object(), ReadOnly: true, _ => new JsonObject { ["restorePoints"] = Engine().RestorePoints() });
 
         yield return new McpTool("restore_restore_point", "Restore",
             "Returns controls, fan curves and custom sensors to a restore point and deletes curves/sensors created after it. The saved config file is not changed.",
-            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false)),
+            Schema.Object(("id", Schema.String("Restore point id; default: the newest."), false),
+                ("force", Schema.Boolean("Restore a restore point saved by another FanControl version (savedByFanControl in list_restore_points); its newer settings get defaults."), false)),
             ReadOnly: false,
             a =>
             {
                 RequireWrite();
-                return Engine().Restore(Arg.OptString(a, "id"));
+                return Engine().Restore(Arg.OptString(a, "id"), Arg.OptBool(a, "force") ?? false);
+            }, Destructive: true);
+
+        yield return new McpTool("delete_restore_point", "Delete restore point",
+            "Deletes one restore point. Fans, curves and sensors are not changed.",
+            Schema.Object(("id", Schema.String("Restore point id (list_restore_points)."), true)),
+            ReadOnly: false,
+            a =>
+            {
+                RequireWrite();
+                return Engine().DeleteRestorePoint(Arg.String(a, "id"));
             }, Destructive: true);
 
         yield return new McpTool("list_hardware_sensors", "List load/clock/power sensors",
@@ -230,11 +242,15 @@ internal static class WizardTools
             "Label phases with mark_phase when you change settings (A/B test), read results with get_measurement_summary. " +
             "With guard=true (default) a restore point is created and automatically restored if CPU or GPU reach their alarm temperature. " +
             "Every fan (hidden ones included) is recorded, and the temperatures in temperature_sensors (default: every sensor a fan curve reads, such as DIMM or liquid sensors) as 'temp NAME'. " +
-            "With HWiNFO running (shared memory on), hwinfo_readings adds its readings as 'hwinfo LABEL [UNIT]'.",
+            "With HWiNFO running (shared memory on), hwinfo_readings adds its readings as 'hwinfo LABEL [UNIT]'. " +
+            "Every sample is also written to a CSV file (one row per sample, one column per metric, a phase column) in FanControl's Plugins\\FanControl.MCP.measurements folder; " +
+            "the result's 'file' is its path, the newest 20 files are kept, and get_measurement_summary(file) reads one back after a restart. " +
+            "Give each phase at least 10 minutes of the same load: the case needs ~10–15 min to heat-soak, shorter phases read too cool. " +
+            "For logging without the plugin (several hours, any time), the plugin repository has tools/fan-logger.ps1.",
             Schema.Object(
                 ("phase", Schema.String("Label of the first phase, e.g. 'A baseline'."), false),
                 ("interval_seconds", Schema.Integer("Sampling interval (default 5).", 2, 60), false),
-                ("max_minutes", Schema.Integer("Stops automatically after this (default 60).", 1, 180), false),
+                ("max_minutes", Schema.Integer("Stops automatically after this (default 60); the CSV file keeps what was recorded.", 1, 180), false),
                 ("guard", Schema.Boolean("Auto-restore when a limit is reached (default true)."), false),
                 ("cpu_max", Schema.Number("Guard CPU limit in °C (default: detected alarm temperature)."), false),
                 ("gpu_max", Schema.Number("Guard GPU limit in °C (default: detected alarm temperature)."), false),
@@ -257,13 +273,17 @@ internal static class WizardTools
             Schema.Object(("phase", Schema.String("Label, e.g. 'B GPU curve +3 °C'."), true)),
             ReadOnly: false, a => ctx.Recorder.MarkPhase(Arg.String(a, "phase")), Idempotent: false);
 
-        yield return new McpTool("stop_measurement", "Stop measurement", "Stops recording (results stay available).",
+        yield return new McpTool("stop_measurement", "Stop measurement", "Stops recording (results stay available, in memory and in the CSV file).",
             Schema.Object(), ReadOnly: false, _ => ctx.Recorder.Stop());
 
         yield return new McpTool("get_measurement_summary", "Measurement results",
-            "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running.",
-            Schema.Object(("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false)),
-            ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45));
+            "Per-phase averages/min/max of temperatures, fan RPM, control %, CPU/GPU clocks, load and power, GPU limit reasons (power vs thermal) and guard events. Works while running. " +
+            "'hints' flags phases shorter than 10 minutes under load (not heat-soaked yet). " +
+            "With 'file' it summarises a saved measurement CSV instead, e.g. after max_minutes ran out or FanControl restarted; without samples in memory the newest saved files are listed.",
+            Schema.Object(
+                ("skip_seconds", Schema.Integer("Ignore the first seconds of each phase while temperatures settle (default 45).", 0, 600), false),
+                ("file", Schema.String("A saved measurement: 'latest' or a file name like 'measurement-20261219-201500.csv' from the measurements folder."), false)),
+            ReadOnly: true, a => ctx.Recorder.Summary(Arg.OptIntOrNull(a, "skip_seconds") ?? 45, Arg.OptString(a, "file")));
 
         yield return new McpTool("classify_sensors", "Classify temperature sensors",
             "Tells what unnamed or unclear temperature sensors are, from a measurement with an idle, a CPU-load and a GPU-load phase. " +

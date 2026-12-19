@@ -148,7 +148,7 @@ try
     var guideTool = await Rpc("tools/call", new JsonObject { ["name"] = "get_fan_curve_guide", ["arguments"] = new JsonObject() });
     Check("get_fan_curve_guide returns plain markdown", guideTool?["result"]?["content"]?[0]?["text"]?.GetValue<string>().StartsWith("# FanControl") == true);
 
-    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); SensorClassifierTests(); HwInfoTests(); }
+    if (remote is null) { AnalyzerTests(); WizardTests(); SaveConfigTests(); PlanApplyTests(); RestoreMatchingTests(); EngineTests.Run(Check); MeasurementKeyTests(); HiddenPickTests(); SensorClassifierTests(); HwInfoTests(); MeasurementFileTests(); }
     if (remote is null)
     {
         // Without HWiNFO the tool answers with a clear error instead of failing the session; with HWiNFO it lists readings.
@@ -458,6 +458,10 @@ void AnalyzerTests()
           {"name":"Auto floor","type":"AutoFanCurve","currentOutput":30,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":30,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Auto zero","type":"AutoFanCurve","currentOutput":0,"config":{"selectedTempSource":"Time/CPU Avg.","step":2,"deadband":5,"selectedResponseTime":5,"minFanSpeed":0,"maxFanSpeed":100,"loadTemperature":70,"idleTemperature":35}},
           {"name":"Trigger floor","type":"TriggerFanCurve","currentOutput":35,"config":{"selectedTempSource":"Time/CPU Avg.","idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
+          {"name":"Outer avg","type":"MixFanCurve","config":{"selectedFanCurves":["Max mix","Trigger floor"],"selectedMixFunction":"Average"}},
+          {"name":"Min mix","type":"MixFanCurve","config":{"selectedFanCurves":["Trigger floor","Auto zero"],"selectedMixFunction":"Min"}},
+          {"name":"Max mix","type":"MixFanCurve","config":{"selectedFanCurves":["Trigger floor","Auto zero"],"selectedMixFunction":"Max"}},
+          {"name":"Mix gone","type":"MixFanCurve","config":{"selectedFanCurves":["Smooth","Deleted curve"],"selectedMixFunction":"Max"}},
           {"name":"Trigger no source","type":"TriggerFanCurve","config":{"idleFanSpeed":35,"loadFanSpeed":100,"idleTemperature":50,"loadTemperature":65}},
           {"name":"Gone source","type":"GraphFanCurve","config":{"points":[{"x":30,"y":30},{"x":80,"y":100}],"selectedTempSource":"/does/not/exist","hysteresisConfig":{"hysteresisValueUp":2,"hysteresisValueDown":2,"responseTimeUp":3,"responseTimeDown":3,"ignoreHysteresisAtLimits":true}}}
         ]
@@ -470,7 +474,10 @@ void AnalyzerTests()
           {"id":"c/case","name":"Intake Front","enabled":true,"manualControl":false,"fanCurve":"Gone source","stepUp":8,"stepDown":4,"start":10,"stop":5},
           {"id":"c/cpu2","name":"CPU Fan 2","enabled":true,"manualControl":false,"fanCurve":"Auto floor","pairedFanSensorId":"f/5","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
           {"id":"c/rad2","name":"Radiator Bottom","enabled":true,"manualControl":false,"fanCurve":"Auto zero","pairedFanSensorId":"f/6","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
-          {"id":"c/cpu3","name":"CPU Fan 3","enabled":true,"manualControl":false,"fanCurve":"Trigger floor","pairedFanSensorId":"f/7","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
+          {"id":"c/cpu3","name":"CPU Fan 3","enabled":true,"manualControl":false,"fanCurve":"Trigger floor","pairedFanSensorId":"f/7","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu4","name":"CPU Fan 4","enabled":true,"manualControl":false,"fanCurve":"Min mix","pairedFanSensorId":"f/8","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu5","name":"CPU Fan 5","enabled":true,"manualControl":false,"fanCurve":"Max mix","pairedFanSensorId":"f/9","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0},
+          {"id":"c/cpu6","name":"CPU Fan 6","enabled":true,"manualControl":false,"fanCurve":"Outer avg","pairedFanSensorId":"f/10","stepUp":8,"stepDown":4,"start":0,"stop":0,"minimumPercent":0}
         ]
         """)!.AsArray();
 
@@ -494,6 +501,18 @@ void AnalyzerTests()
     Check("analyzer: unused curve", HasCode("CURVE_UNUSED", "curve 'Unused'"));
     Check("analyzer: auto curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 2'"));
     Check("analyzer: auto curve at 0 % flagged", HasCode("ZERO_RPM_CRITICAL", "control 'Radiator Bottom'"));
+    Check("analyzer: mix curve with a missing input", HasCode("MIX_INPUT_MISSING", "curve 'Mix gone'"));
+    Check("analyzer: Min mix with a 0 % input can stop a CPU fan", HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 4'"));
+    Check("analyzer: Max mix keeps the higher floor", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 5'"));
+    Check("analyzer: mix of a mix listed before it gets its floor", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 6'"));
+    {
+        (double?, double?) R(string fn, params (double?, double?)[] i) => FanControl.MCP.SetupAnalyzer.MixRange(fn, i);
+        Check("analyzer: mix range per function",
+            R("Max", (35, 100), (0, 100)) == (35, 100) && R("Min", (35, 100), (0, 60)) == (0, 60) && R("Average", (30, 100), (10, 60)) == (20, 80)
+            && R("Sum", (30, 80), (40, 60)) == (70, 100) && R("Subtract", (50, 100), (10, 30)) == (20, 90) && R("Subtract", (20, 40), (30, 50)) == (0, 10)
+            && R("Min", (35, 100), (null, null)) == (null, null) && R("Max", (35, 100), (null, null)) == (35, 100),
+            $"{R("Min", (35, 100), (0, 60))} {R("Average", (30, 100), (10, 60))} {R("Sum", (30, 80), (40, 60))} {R("Subtract", (50, 100), (10, 30))} {R("Subtract", (20, 40), (30, 50))}");
+    }
     Check("analyzer: trigger curve floor respected", !HasCode("ZERO_RPM_CRITICAL", "control 'CPU Fan 3'"));
     Check("analyzer: trigger curve without source", HasCode("SOURCE_NONE", "curve 'Trigger no source'"));
     Check("analyzer: critical first", result["findings"]![0]!["severity"]!.GetValue<string>() == "critical");
@@ -668,6 +687,99 @@ void HwInfoTests()
     catch (Exception e)
     {
         Check("hwinfo: no HWiNFO -> clear tool error", e.GetType().Name == "ToolException" && e.Message.Contains("HWiNFO"), e.Message);
+    }
+}
+
+// Every measurement is written to a CSV file and can be summarised from it after a restart; short loaded phases get a heat-soak hint.
+void MeasurementFileTests()
+{
+    var dir = Path.Combine(Path.GetTempPath(), "fancontrol-mcp-smoketest-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var t0 = new DateTime(2026, 12, 19, 20, 0, 0);
+        var file = FanControl.MCP.Wizard.MeasurementFile.Create(dir, ["cpu_temp_c", "cpu_load_pct", "rpm Front, \"top\""], t0);
+        void Add(int from, int to, string phase, double load)
+        {
+            for (var s = from; s < to; s += 5)
+            {
+                var v = new Dictionary<string, double> { ["cpu_temp_c"] = 60 + s / 100.0, ["cpu_load_pct"] = load, ["rpm Front, \"top\""] = 900 };
+                if (s == from + 5) v.Remove("cpu_temp_c"); // a missing value stays an empty cell
+                file.Append(t0.AddSeconds(s), phase, v, s == from ? "thermal" : null);
+            }
+        }
+        Add(0, 300, "A baseline", 90);        // 5 min under load: too short
+        Add(300, 1000, "B, quieter", 90);     // ~11.6 min: heat-soaked
+        Add(1000, 1100, "C idle", 3);         // short but idle: no hint
+        file.Dispose();
+        Check("measurement file: path in folder", file.Path.StartsWith(dir) && Path.GetFileName(file.Path) == "measurement-20261219-200000.csv", file.Path);
+        var lines = File.ReadAllLines(file.Path);
+        Check("measurement file: header with quoted metric", lines[0] == "time,phase,gpu_limit_reason,cpu_temp_c,cpu_load_pct,\"rpm Front, \"\"top\"\"\"", lines[0]);
+        Check("measurement file: one row per sample", lines.Length == 1 + 220, lines.Length.ToString());
+
+        var rows = FanControl.MCP.Wizard.MeasurementFile.Read(file.Path);
+        Check("measurement file: read back", rows.Count == 220 && rows[60].Phase == "B, quieter" && rows[0].GpuThrottle == "thermal" && rows[1].GpuThrottle is null
+                                            && rows[0].Values["rpm Front, \"top\""] == 900 && !rows[1].Values.ContainsKey("cpu_temp_c") && rows[2].Values["cpu_temp_c"] == 60.1);
+
+        var recorder = new FanControl.MCP.Wizard.MeasurementRecorder(() => null, _ => { }, dir);
+        var sum = recorder.Summary(0, "latest");
+        var phases = sum["phases"]!.AsArray();
+        Check("measurement file: summary from file", sum["file"]?.ToString() == file.Path && phases.Count == 3
+                                                    && phases[1]!["metrics"]!["cpu_load_pct"]!["avg"]!.GetValue<double>() == 90, sum.ToJsonString());
+        Check("measurement file: heat-soak hint only for short loaded phase",
+            phases[0]!["hint"]?.ToString().Contains("heat-soak") == true && phases[1]!["hint"] is null && phases[2]!["hint"] is null && sum["hints"]!.AsArray().Count == 1,
+            sum["hints"]?.ToJsonString() ?? "");
+        Check("measurement file: by name", recorder.Summary(0, "measurement-20261219-200000.csv")["phases"]!.AsArray().Count == 3);
+        bool Missing(string f) { try { recorder.Summary(0, f); return false; } catch (FanControl.MCP.Mcp.ToolException e) { return e.Message.Contains("not found"); } }
+        Check("measurement file: unknown and outside files refused", Missing("nope.csv") && Missing(@"..\..\Windows\win.ini"));
+        var empty = recorder.Summary(45);
+        Check("measurement file: empty recorder lists saved files", empty["savedFiles"]?.AsArray().Count == 1 && empty["phases"]!.AsArray().Count == 0, empty.ToJsonString());
+
+        var samples = rows.Take(30).Select(r => new FanControl.MCP.Wizard.MeasurementRecorder.Sample(r.Time, r.Phase, r.Values, r.GpuThrottle)).ToList();
+        var live = FanControl.MCP.Wizard.MeasurementRecorder.Summarize(samples, 0, "A baseline");
+        Check("measurement file: running phase hint says 'so far'", live["hints"]![0]!.ToString().Contains("so far"));
+
+        // Text cells: no formula execution in spreadsheets, no line breaks inside a row; both round-trip.
+        var injDir = Path.Combine(dir, "inj");
+        var inj = FanControl.MCP.Wizard.MeasurementFile.Create(injDir, ["cpu_temp_c"], t0);
+        inj.Append(t0, "=HYPERLINK(\"http://x\")", new Dictionary<string, double> { ["cpu_temp_c"] = -5 }, "@x");
+        inj.Append(t0.AddSeconds(5), "B\r\nnext", new Dictionary<string, double> { ["cpu_temp_c"] = 50 }, null);
+        inj.Dispose();
+        var injLines = File.ReadAllLines(inj.Path);
+        var injRows = FanControl.MCP.Wizard.MeasurementFile.Read(inj.Path);
+        Check("measurement file: formula cells escaped, numbers untouched", injLines.Length == 3 && injLines[1].Contains(",\"'=HYPERLINK(") && injLines[1].Contains(",'@x,-5"), string.Join(" | ", injLines));
+        Check("measurement file: text cells round-trip", injRows.Count == 2 && injRows[0].Phase == "=HYPERLINK(\"http://x\")" && injRows[0].GpuThrottle == "@x" && injRows[1].Phase == "B  next");
+
+        // Folder choice: the preferred folder when writable, never a junction.
+        var preferred = Path.Combine(dir, "plugin", FanControl.MCP.Wizard.MeasurementFile.FolderName);
+        Check("measurement file: preferred folder used", FanControl.MCP.Wizard.MeasurementFile.ResolveDirectory(preferred) == preferred);
+        var target = Path.Combine(dir, "target");
+        var junction = Path.Combine(dir, "junction");
+        Directory.CreateDirectory(target);
+        var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{target}\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+        mk!.WaitForExit();
+        if (Directory.Exists(junction))
+        {
+            var fallback = Path.Combine(dir, "fallback");
+            var resolved = FanControl.MCP.Wizard.MeasurementFile.ResolveDirectory(junction, fallback);
+            bool refused;
+            try { FanControl.MCP.Wizard.MeasurementFile.Create(junction, ["x"], t0).Dispose(); refused = false; } catch (IOException) { refused = true; }
+            Check("measurement file: junction refused, fallback used", resolved == fallback && refused && Directory.GetFiles(target).Length == 0, resolved ?? "null");
+            Directory.Delete(junction);
+        }
+        else Check("measurement file: junction refused (mklink unavailable, skipped)", true);
+
+        var pruneDir = Path.Combine(dir, "prune");
+        Directory.CreateDirectory(pruneDir);
+        for (var i = 0; i < 23; i++) File.WriteAllText(Path.Combine(pruneDir, $"measurement-20261201-{i:000000}.csv"), "time,phase");
+        File.WriteAllText(Path.Combine(pruneDir, "other.csv"), "");
+        FanControl.MCP.Wizard.MeasurementFile.Prune(pruneDir, FanControl.MCP.Wizard.MeasurementFile.Keep);
+        var left = FanControl.MCP.Wizard.MeasurementFile.List(pruneDir);
+        Check("measurement file: newest 20 kept, others untouched", left.Count == 20 && left[0].Name == "measurement-20261201-000022.csv"
+                                                                   && !File.Exists(Path.Combine(pruneDir, "measurement-20261201-000002.csv")) && File.Exists(Path.Combine(pruneDir, "other.csv")));
+    }
+    finally
+    {
+        try { Directory.Delete(dir, true); } catch { }
     }
 }
 

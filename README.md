@@ -130,7 +130,7 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 - **Prompts**: `tune_fan_curves`, `diagnose_fan_noise`, `review_fan_setup` (read-only).
 - **Analyzer** (`analyze_fan_setup`): 0 % on CPU/pump/radiator fans, pumps below 60 %, curves that never or too late reach 100 %,
   unsmoothed CPU sources, radiator fans on CPU temperature, floors below the stall value, NVIDIA fans in the invalid 1–29 % range,
-  hot liquid, missing sources, forgotten manual overrides, missing calibration, unused curves.
+  hot liquid, missing sources, mix curves with missing inputs, forgotten manual overrides, missing calibration, unused curves.
 - **Research** with sources and confidence levels: [docs/research](docs/research/README.md).
 
 ## Tools
@@ -141,11 +141,52 @@ bottom exhausts, top-front exhaust with air coolers, competing fan software, AMD
 | Control | `set_fan_speed`, `set_fan_automatic`, `set_control_enabled`, `set_hidden`, `set_virtual_sensor` |
 | Curves & sensors | `update_fan_curve`, `create_fan_curve`, `delete_fan_curve`, `update_control_tuning`, `create_time_average_sensor`, `create_mix_sensor`, `delete_custom_sensor` |
 | Wizard | `setup_wizard`, `setup_wizard_form`, `get_system_profile`, `save_system_profile`, `propose_baseline_config`, `apply_baseline_config` |
-| Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `classify_sensors`, `analyze_fan_setup` |
+| Safety & validation | `create_restore_point`, `list_restore_points`, `restore_restore_point`, `delete_restore_point`, `start_measurement`, `mark_phase`, `stop_measurement`, `get_measurement_summary`, `classify_sensors`, `analyze_fan_setup` |
 | Configs | `load_config`, `save_config` (optional `name` saves as a new config file, which becomes the active one; `overwrite` to replace) |
 | Knowledge | `get_fan_curve_guide` |
 
 All changes take effect within about a second but are only written to FanControl's config file by `save_config`.
+
+### Measurements
+
+`start_measurement` records every few seconds until `stop_measurement` or `max_minutes` (default 60, at most 180). Every sample is
+also appended to a CSV file, one row per sample with `time`, `phase`, `gpu_limit_reason` and one column per metric (`cpu_temp_c`,
+`gpu_clock_mhz`, `temp <sensor>`, `rpm <fan>`, `pct <control>` …), so nothing is lost when the measurement stops or FanControl restarts:
+
+- Folder: `Plugins\FanControl.MCP.measurements` next to the plugin (e.g. `C:\Program Files (x86)\FanControl\Plugins\FanControl.MCP.measurements`).
+  Like the Plugins folder, only SYSTEM and administrators can write there and every user can read, also when FanControl runs as the
+  SYSTEM service. `%ProgramData%` is deliberately not used: every user may create files there, so fake measurements could be planted.
+  If the Plugins folder is not writable, `%LocalAppData%\FanControl.MCP\measurements` of the account FanControl runs as is used.
+  The newest 20 files are kept.
+- Format: comma-separated, `.` as decimal point, UTF-8. Excel with a German (or other `;`/`,`) locale splits it wrongly on
+  double-click: open it via **Data → From Text/CSV** (delimiter comma, file origin UTF-8, locale English) or in LibreOffice/Power BI/Python.
+  Text cells starting with `= + - @` get a leading `'` so spreadsheets never run them as formulas.
+- `start_measurement` and `get_measurement_summary` return the path as `file`; `get_measurement_summary` with `file: "latest"` or a
+  file name summarises a saved measurement after a restart.
+- `hints` flags phases shorter than 10 minutes under load: a case needs ~10–15 minutes to heat-soak, so short phases read too cool.
+
+For logging without an MCP client, see `tools/fan-logger.ps1` below.
+
+Restore points survive a restart of FanControl or its service: they are kept in `Plugins\FanControl.MCP.restore-points.json`
+(each entry in FanControl's own config format). The newest 20 are kept; restore points the plugin creates itself
+(before a measurement or a baseline, `automatic: true`) are dropped before your own. Restoring matches controls,
+sensors and curves by id/name, so it also works after a restart.
+A restore point saved by another FanControl version is only restored with `force=true`; an entry that cannot be
+read is skipped with a warning and its live item is left alone.
+
+### Fan curves
+
+`create_fan_curve` and `update_fan_curve` handle these FanControl curve types (auto and sync curves are made in FanControl's UI):
+
+| Type | Settings |
+|---|---|
+| `graph` | `points`, `temperature_source`, hysteresis and response times |
+| `linear` | `min_temperature`, `max_temperature`, `min_speed`, `max_speed`, `temperature_source`, hysteresis and response times |
+| `flat` | `percent` |
+| `mix` | `curves` (names of at least 2 existing curves) and `function` (`Max`, `Min`, `Average`, `Sum`, `Subtract`), e.g. Max of a CPU/GPU curve with RAM and SSD curves. A mix curve cannot include itself or form a cycle through other mix curves. |
+| `trigger` | `idle_temperature`, `load_temperature`, `idle_speed`, `load_speed`, `temperature_source`, `response_time_up`, `response_time_down`: switches to the load speed at the load temperature and back to the idle speed below the idle temperature |
+
+Settings of another curve type are refused. `delete_fan_curve` refuses a curve that a control or a mix curve still uses.
 
 ### Classifying unknown sensors
 
