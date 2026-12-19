@@ -160,7 +160,7 @@ Copy-Item $build $startRun -Recurse
 Copy-Item (Join-Path $targetFc '*.dll') $startRun -Force
 
 function Invoke-StartedSmokeTest([string]$mode) {
-    dotnet (Join-Path $startRun 'SmokeTest.dll') $endpoint --expect-mode $mode --no-hardware | Out-Host
+    dotnet (Join-Path $startRun 'SmokeTest.dll') $endpoint --expect-mode $mode --no-hardware --timeout 60 | Out-Host
     return -not $LASTEXITCODE
 }
 

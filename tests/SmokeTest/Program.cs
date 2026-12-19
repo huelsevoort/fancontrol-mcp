@@ -36,7 +36,9 @@ else
     url = remote;
 }
 
-using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+// --timeout <s>: the start test right after FanControl's start, while its UI is still busy, gives tools longer (as clients do).
+var timeout = int.TryParse(args.SkipWhile(a => a != "--timeout").Skip(1).FirstOrDefault(), out var timeoutArg) ? timeoutArg : 10;
+using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(timeout) };
 if (token is not null) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 var nextId = 1;
 
