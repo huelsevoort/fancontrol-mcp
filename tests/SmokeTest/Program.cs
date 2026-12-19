@@ -775,6 +775,20 @@ void HwInfoTests()
     var vals = new Dictionary<string, double>();
     var err = FanControl.MCP.Wizard.MeasurementRecorder.CollectHwInfo(() => dupSnap, [("hwinfo/0/0/1", "A [W]"), ("hwinfo/0/0/2", "C [W]")], vals);
     Check("hwinfo: duplicate ids recorded without error", err is null && vals.Count == 1 && vals["hwinfo A [W]"] == 10, err ?? string.Join(",", vals));
+    // The CSV column of a HWiNFO reading must carry the same key as the sample, or the file stays empty for it.
+    var hwDir = Path.Combine(Path.GetTempPath(), "fancontrol-mcp-smoketest-hw-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        using (var hwFile = FanControl.MCP.Wizard.MeasurementFile.Create(hwDir, [FanControl.MCP.Wizard.MeasurementRecorder.HwInfoKey("A [W]")], DateTime.Now))
+        {
+            hwFile.Append(DateTime.Now, "idle", vals, null);
+            hwFile.Dispose();
+            var hwRows = FanControl.MCP.Wizard.MeasurementFile.Read(hwFile.Path);
+            Check("hwinfo: reading written to its CSV column", hwRows.Count == 1 && hwRows[0].Values.GetValueOrDefault("hwinfo A [W]") == 10,
+                string.Join(",", hwRows.SelectMany(r => r.Values.Keys)));
+        }
+    }
+    finally { try { Directory.Delete(hwDir, true); } catch { } }
     vals.Clear();
     err = FanControl.MCP.Wizard.MeasurementRecorder.CollectHwInfo(() => throw new InvalidOperationException("torn copy"), [("hwinfo/0/0/1", "A [W]")], vals);
     Check("hwinfo: unexpected reader exception caught", err is not null && err.Contains("torn copy") && vals.Count == 0, err ?? "");
