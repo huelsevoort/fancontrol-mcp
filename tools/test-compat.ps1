@@ -153,7 +153,7 @@ function Show-Diagnostics([string]$app, [string]$what) {
     } catch { Write-Host "No screenshot: $($_.Exception.Message)" }
 }
 
-# A fresh copy of the test: on V261-V267, the save_config tests above leave the run folder without SmokeTest's .json files.
+# A fresh copy of the test: its save_config tests above can leave the run folder without SmokeTest's own .json files (seen on V261).
 $startRun = Join-Path $WorkDir "start-run-$FanControl"
 Remove-Item $startRun -Recurse -Force -ErrorAction SilentlyContinue
 Copy-Item $build $startRun -Recurse
@@ -194,6 +194,9 @@ function New-FanControlCopy([string]$mode) {
     return $app
 }
 $failed = @()
+if (Get-Service $serviceName -ErrorAction SilentlyContinue) { throw "A service '$serviceName' exists already (FanControl runs as a service here): remove it before the start test." }
+if (Get-Process FanControl, FanControl.Service -ErrorAction SilentlyContinue) { throw "FanControl is running: close it before the start test (FanControl allows one instance, and --exit would reach yours)." }
+if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { throw "Port $port is in use (a running FanControl with the plugin?): stop it before the start test." }
 
 # Desktop app
 $app = New-FanControlCopy 'desktop'
@@ -204,7 +207,7 @@ $ok = (Wait-Engine 'desktop') -and (Invoke-StartedSmokeTest 'desktop')
 if (-not $ok) { Show-Diagnostics $app 'desktop'; $failed += 'desktop app' }
 Start-Process (Join-Path $app 'FanControl.exe') -ArgumentList '--exit' -Wait -ErrorAction SilentlyContinue
 if (-not $proc.WaitForExit(30000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-Get-Process FanControl -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process FanControl -ErrorAction SilentlyContinue | Where-Object Path -like "$app\*" | Stop-Process -Force
 $moved = $shipped | Where-Object { -not (Test-Path (Join-Path $app $_)) }
 if ($moved) { Write-Host "Note: FanControl V$FanControl's desktop app removed these files from its folder: $($moved -join ', ')" }
 
@@ -221,7 +224,7 @@ if (-not (Test-Path (Join-Path $targetFc 'FanControl.Service.exe'))) {
     if (-not $ok) { sc.exe query $serviceName | Out-Host; Show-Diagnostics $app 'service'; $failed += 'Windows service' }
     sc.exe stop $serviceName | Out-Host
     Start-Sleep -Seconds 5
-    Get-Process FanControl.Service -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process FanControl.Service -ErrorAction SilentlyContinue | Where-Object Path -like "$app\*" | Stop-Process -Force
     sc.exe delete $serviceName | Out-Host
 }
 

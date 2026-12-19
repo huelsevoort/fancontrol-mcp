@@ -30,6 +30,9 @@ Terms used throughout code, docs, issues and PRs. FanControl's own words come fi
 | **Test series** | The fixed measurement protocol from `plan_test_series`: idle, CPU, GPU, CPU+GPU, SSD, RAM. |
 | **Fan effect check** | Part of a test series: one control at a time at 100 % to see how much it cools each sensor. |
 | **Listening test** | Steps one control through a few speeds and records what the user finds acceptable. |
+| **Automatic test** | `tools/test-compat.ps1` on a FanControl version: the SmokeTest on that version's engine classes, then the **start test**. |
+| **Start test** | The real FanControl of a version starts with the plugin (desktop app, then Windows service) on a machine without fans; the SmokeTest checks over MCP that the plugin found the engine. |
+| **Live test** | A test on a PC with real fans and sensors; only this shows that fans follow a curve. |
 
 ## Pull requests
 

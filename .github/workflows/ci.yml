@@ -1,4 +1,5 @@
-# Builds the plugin against the oldest supported FanControl and runs the SmokeTest on the oldest and newest tested version.
+# Builds the plugin against the oldest supported FanControl and runs the SmokeTest on the oldest and newest tested version,
+# then starts that real FanControl with the plugin (start test).
 # The "ci" job is the one required status check on main; add versions to the matrix, not to the ruleset.
 name: CI
 
@@ -32,9 +33,9 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-      - name: Build against V257, test on V${{ matrix.fancontrol }}
+      - name: Build against V257, test on V${{ matrix.fancontrol }}, then in the real FanControl
         shell: pwsh
-        run: ./tools/test-compat.ps1 -FanControl ${{ matrix.fancontrol }}
+        run: ./tools/test-compat.ps1 -FanControl ${{ matrix.fancontrol }} -StartFanControl
 
   ci:
     name: ci
