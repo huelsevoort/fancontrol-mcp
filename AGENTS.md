@@ -29,9 +29,16 @@ the assistant and model.
 
 ## Agent skills
 
+Matt Pocock's `mattpocock-skills` plugin, enabled for this repo in `.claude/settings.json` (Claude Code asks to install it on first
+open).
+
 ### Issue tracker
 
 GitHub Issues in `huelsevoort/fancontrol-mcp`, via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles, each label named after its role. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
