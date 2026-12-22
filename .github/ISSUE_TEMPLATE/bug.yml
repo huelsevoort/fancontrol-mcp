@@ -13,7 +13,7 @@ body:
     attributes:
       label: Plugin and FanControl version, mode
       description: From `get_status` and FanControl's About. Mode is desktop app or Windows service.
-      placeholder: plugin 1.2.0, FanControl V289, service
+      placeholder: plugin 1.2.1, FanControl V289, service
     validations:
       required: true
   - type: textarea
