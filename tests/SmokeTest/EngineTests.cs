@@ -81,6 +81,7 @@ static class EngineTests
         HiddenTests(check, load);
         RestorePointPersistenceTests.Run(check, load);
         MixTriggerTests(check, load);
+        LockOrderTests(check);
     }
 
     /// <summary>create_fan_curve / update_fan_curve for mix and trigger curves on the real engine, the delete guard and restore points.</summary>
@@ -337,13 +338,57 @@ static class EngineTests
         check("shape: detail accepts full/short only", bad && !OutputShaping.IsShort(null) && !OutputShaping.IsShort("FULL") && OutputShaping.IsShort("short"), "");
     }
 
+    /// <summary>
+    /// Reading backend sensors while FanControl starts or refreshes. FanControl then holds the computer access layer's lock and
+    /// waits for the engine's (Initialize → Initialized → FanControlEngine.LoadSensors); from V286 on, AllSensors takes the
+    /// layer's lock too. A reader that already holds the engine lock deadlocks FanControl. TryEnter keeps a failure finite.
+    /// </summary>
+    private static void LockOrderTests(Action<string, bool, string> check)
+    {
+        var layer = Stub.Of<IComputerAccessLayer>();
+        var engine = new FanControlEngine(layer, Stub.Of<IApplicationState>(), Stub.Of<IApplicationClock>(), Stub.Of<ILogger>());
+        var engineLock = typeof(FanControlEngine).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(engine)
+                         ?? throw new InvalidOperationException("FanControlEngine._lock not found");
+        var bridge = new EngineBridge(engine);
+        var layerLock = new object();
+        using var layerHeld = new ManualResetEventSlim();
+        using var reading = new ManualResetEventSlim();
+        ((Stub)(object)layer).OnCall = name =>
+        {
+            if (name != "get_AllSensors") return;
+            reading.Set();
+            lock (layerLock) { }
+        };
+
+        bool readerCame = false, gotEngineLock = false;
+        var refresh = Task.Run(() =>
+        {
+            lock (layerLock)
+            {
+                layerHeld.Set();
+                readerCame = reading.Wait(TimeSpan.FromSeconds(5));
+                gotEngineLock = Monitor.TryEnter(engineLock, TimeSpan.FromSeconds(2));
+                if (gotEngineLock) Monitor.Exit(engineLock);
+            }
+        });
+        layerHeld.Wait();
+        var sensors = bridge.HardwareSensorsJson(BackendSensorType.UsagePercent);
+        refresh.Wait();
+        check("hardware sensors: read during a FanControl refresh does not hold the engine lock (deadlock)",
+            bridge.HasHardwareSensors && readerCame && gotEngineLock && sensors.Count == 0, $"readerCame={readerCame}, gotEngineLock={gotEngineLock}");
+    }
+
     /// <summary>Interface stub: void, default values, empty enumerables, no-op disposables.</summary>
     public class Stub : DispatchProxy
     {
         public static T Of<T>() where T : class => Create<T, Stub>();
 
+        /// <summary>Called with the member's name before every stubbed call.</summary>
+        public Action<string>? OnCall { get; set; }
+
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
+            OnCall?.Invoke(method!.Name);
             var type = method!.ReturnType;
             if (type == typeof(void)) return null;
             if (type == typeof(IDisposable)) return new Nothing();

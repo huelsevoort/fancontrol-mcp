@@ -25,7 +25,7 @@ never stop an install.
 ```
 
 `-StartFanControl` adds the start test: it starts that real FanControl with the plugin, first as desktop app, then (V268 and
-later) as Windows service, and runs the SmokeTest against each with `--expect-mode`, `--no-hardware` and `--timeout 60` (right after the start, a busy desktop app answered `detect_hardware` once after more than 10 s). It needs admin
+later) as Windows service, and runs the SmokeTest against each with `--expect-mode`, `--no-hardware` and `--timeout 60` (right after the start, tools that read load, clock or power sensors wait until FanControl has opened the hardware; no answer within 60 s is a hang, not a slow machine). It needs admin
 rights, registers and deletes the service `FanControl.Service`, and installs the PawnIO driver that FanControl ships if it is
 missing: since V261, FanControl's PawnIO install dialog comes before plugins load and waits for a click. It refuses to
 start while a FanControl runs, its service is registered or port 48620 is in use, and stops only the FanControl it started. Two quirks it works around: the SmokeTest's `save_config`
