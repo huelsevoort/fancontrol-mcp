@@ -7,7 +7,7 @@
 |  |-----( @ )-----|  |    ████╗ ████║██╔════╝██╔══██╗   AI-tuned fan curves
 |   \   /  |  \   /   |    ██╔████╔██║██║     ██████╔╝   for FanControl
 |    '-./  |  \.-'    |    ██║╚██╔╝██║██║     ██╔═══╝
-|      '-.___.-'      |    ██║ ╚═╝ ██║╚██████╗██║        v1.2.0 · open source
+|      '-.___.-'      |    ██║ ╚═╝ ██║╚██████╗██║        v1.2.1 · open source
 | o                 o |    ╚═╝     ╚═╝ ╚═════╝╚═╝
 '---------------------'
 ```
@@ -71,10 +71,10 @@ Then say *"Set up my fans"* or run the `setup_fan_control` prompt.
 
 | FanControl (.NET 10) | Plugin release | How it was tested |
 |---|---|---|
-| V289 | 1.2.0 | live on a Windows 11 PC with real fans, desktop app and Windows service, plus the automatic test |
-| V268–V288 | 1.2.0 | automatic test on Windows, all checks; started as desktop app and as Windows service |
-| V261–V267 | 1.2.0 | automatic test on Windows, all checks; started as desktop app (these versions have no Windows service mode yet) |
-| V257–V260 | 1.2.0 | automatic test on Windows, except `save_config` (these versions cannot point their config folder at a test folder); started as desktop app |
+| V289 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service; 1.2.0 also live on a Windows 11 PC with real fans, in both modes |
+| V268–V288 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service |
+| V261–V267 | 1.2.1 | automatic test on Windows, all checks; started as desktop app (these versions have no Windows service mode yet) |
+| V257–V260 | 1.2.1 | automatic test on Windows, except `save_config` (these versions cannot point their config folder at a test folder); started as desktop app |
 | V255 and older | none | FanControl's engine was organised differently; not supported |
 | newer than V289 | untested | usually works; if not, see below |
 | .NET Framework 4.8 edition | none | cannot load the plugin, see above |
@@ -83,7 +83,7 @@ The automatic test runs the release DLL unchanged against the official ZIP of ev
 machine of GitHub Actions without fans or temperature sensors. First it loads that version's FanControl engine and settings
 classes and runs the full test suite on them, from reading sensors to changing curves, restore points and saved configs. Then
 it starts that real FanControl with the plugin in its `Plugins` folder, as the desktop app and as Windows service, and checks
-over MCP that the plugin found FanControl's engine in each. Only V289 was also checked on real fans: whether fans actually
+over MCP that the plugin found FanControl's engine in each. Only V289 (with 1.2.0) was also checked on real fans: whether fans actually
 follow a curve needs hardware.
 
 The release DLL is built against FanControl V257 on purpose: .NET loads the FanControl version a plugin was built against or a
