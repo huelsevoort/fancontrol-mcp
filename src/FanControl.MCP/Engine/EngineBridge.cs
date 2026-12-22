@@ -39,21 +39,23 @@ internal sealed class EngineBridge
 
     public bool HasHardwareSensors => _sensorProvider is not null;
 
-    /// <summary>All backend sensors of the given types (e.g. UsagePercent, Frequency, Power), not only temperatures/fans.</summary>
+    /// <summary>
+    /// All backend sensors of the given types (e.g. UsagePercent, Frequency, Power), not only temperatures/fans.
+    /// Never call this under the engine lock (<see cref="Read{T}"/>): from V286 on, AllSensors takes the computer access layer's
+    /// lock, which FanControl holds while it starts or refreshes and then waits for the engine lock. The other order deadlocks
+    /// FanControl, fan control included. Without the engine lock this only waits until FanControl has opened the hardware.
+    /// </summary>
     public IReadOnlyList<ISensorSource> HardwareSensors(params BackendSensorType[] types)
     {
         if (_sensorProvider is null) return [];
-        return Read(() =>
+        try
         {
-            try
-            {
-                return _sensorProvider.AllSensors.Where(s => types.Length == 0 || types.Contains(s.Type)).ToList();
-            }
-            catch (InvalidOperationException)
-            {
-                return []; // collection changed during a refresh
-            }
-        });
+            return _sensorProvider.AllSensors.Where(s => types.Length == 0 || types.Contains(s.Type)).ToList();
+        }
+        catch (InvalidOperationException)
+        {
+            return []; // collection changed during a refresh (before V286, AllSensors takes no lock)
+        }
     }
 
     public JsonArray HardwareSensorsJson(params BackendSensorType[] types)
