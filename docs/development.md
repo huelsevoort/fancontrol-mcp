@@ -42,14 +42,24 @@ unpacked ZIP, after which the service no longer starts from that folder. Each mo
 | `ci.yml` | every PR and push to `main` | `test-compat.ps1` on the oldest and newest tested FanControl; its `ci` job is the required check on `main` |
 | `compat.yml` | called by the two below, or by hand | builds once against V257 and runs that build on **every** FanControl release from V257 on (found automatically), with the start test; also builds against the newest FanControl and tests there. By hand, `versions` limits it to a list such as `261,289` |
 | `fancontrol-weekly.yml` | Mondays, or by hand | `compat.yml`; opens an issue when it fails, and one when a newer FanControl than `ci.yml`'s passes |
-| `release.yml` | a pushed tag `vX.Y.Z` | checks the tag against `<Version>` in the csproj, runs `compat.yml`, and opens a **draft** release with exactly the tested V257 build |
+| `release.yml` | by hand | checks that `<Version>` in the csproj has no tag yet, runs `compat.yml`, and opens a **draft** release with exactly the tested V257 build; on a branch other than `main` it stops before the draft |
 
 Why the V257 build: it is what releases ship, and .NET loads the FanControl version a plugin was built against or a newer one,
 never an older one. The build against the newest FanControl is what `install.ps1` does on a user's PC, and catches API changes
 at compile time. A newer build on an older FanControl fails by design; the SmokeTest covers the message it gives.
 
 When a new FanControl version is tested, raise the newest version in `ci.yml`'s matrix along with the README table.
-Releasing: bump `<Version>`, merge, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`; write the notes in the draft and publish it.
+
+### Releasing
+
+No step needs a tag push or the browser, so an assistant can do all of it, also from a cloud session. It publishes only
+after the maintainer's go for that version: installed plugins then tell their users about the update.
+
+1. Bump `<Version>` and merge.
+2. Start the workflow: `gh api -X POST repos/huelsevoort/fancontrol-mcp/actions/workflows/release.yml/dispatches -f ref=main`
+3. When it is green, find the draft's id: `gh api repos/huelsevoort/fancontrol-mcp/releases --jq '.[] | select(.draft) | {id, tag_name}'`
+4. Write the notes and publish; GitHub creates the tag `vX.Y.Z` on the tested commit:
+   `gh api -X PATCH repos/huelsevoort/fancontrol-mcp/releases/<id> -F body=@notes.md -F draft=false`
 
 ## Agent skills
 

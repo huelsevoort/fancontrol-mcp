@@ -1,17 +1,18 @@
-# Pushing a tag vX.Y.Z runs the full compatibility run (the V257 build on every FanControl version from V257 on) and opens
-# a DRAFT release with exactly that tested DLL as FanControl.MCP-X.Y.Z.zip. Write the release notes and publish the draft by hand.
+# Started by hand (docs/development.md): takes the version from the csproj, runs the full compatibility run (the V257 build on
+# every FanControl version from V257 on) and opens a DRAFT release with exactly that tested DLL as FanControl.MCP-X.Y.Z.zip.
+# GitHub creates the tag vX.Y.Z when the draft is published. No tag trigger: Claude's cloud sessions can't push tags, and
+# publishing the draft would start a second run. On a branch other than main it is a dry run without the draft.
 name: Release
 
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   version:
-    name: Tag matches the project version
+    name: Version is not released yet
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
@@ -21,10 +22,11 @@ jobs:
           persist-credentials: false
       - id: check
         env:
-          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
           version=$(grep -oP '<Version>\K[^<]+' src/FanControl.MCP/FanControl.MCP.csproj)
-          [ "v$version" = "$TAG" ] || { echo "::error::Tag $TAG does not match <Version>$version</Version> in FanControl.MCP.csproj."; exit 1; }
+          tags=$(git ls-remote --tags "$REPO" "refs/tags/v$version")
+          [ -z "$tags" ] || { echo "::error::Tag v$version already exists. Raise <Version> in FanControl.MCP.csproj first."; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   compat:
@@ -33,6 +35,7 @@ jobs:
 
   release:
     name: Draft release
+    if: github.ref == 'refs/heads/main'
     needs: [version, compat]
     runs-on: ubuntu-latest
     permissions:
@@ -46,8 +49,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: v${{ needs.version.outputs.version }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::A release or draft $TAG already exists. Delete the draft to build it again."; exit 1; fi
           zip -j "FanControl.MCP-$VERSION.zip" build/FanControl.MCP.dll
-          gh release create "$TAG" "FanControl.MCP-$VERSION.zip" --draft --verify-tag --generate-notes --title "$TAG"
+          gh release create "$TAG" "FanControl.MCP-$VERSION.zip" --draft --target "$GITHUB_SHA" --generate-notes --title "$TAG"
