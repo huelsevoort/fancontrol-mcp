@@ -29,7 +29,7 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
   with a temperature guard that restores the previous settings automatically; optionally any [HWiNFO](docs/tools.md#hwinfo-optional) reading
 - Every change is applied in memory first, with [restore points](docs/tools.md#restore-points); nothing is written to your config until you agree
 - Local only: binds to `127.0.0.1`, checks `Origin`, optional bearer token, optional read-only mode
-- Works with FanControl **V257 to V291** (.NET 10): V289 tested live on Windows 11 with real fans (desktop app and Windows service), every version since V257 started and tested automatically on Windows ([Compatibility](#compatibility))
+- Works with FanControl **V257 to V291** (.NET 10): V291 tested live on Windows 11 with real fans (desktop app and Windows service), every version since V257 started and tested automatically on Windows ([Compatibility](#compatibility))
 
 > [!WARNING]
 > **Unofficial integration.** FanControl's official plugin API can only *add* sensors. To read and change fans, curves and
@@ -71,7 +71,8 @@ Then say *"Set up my fans"* or run the `setup_fan_control` prompt.
 
 | FanControl (.NET 10) | Plugin release | How it was tested |
 |---|---|---|
-| V290–V291 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service |
+| V291 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service; also live on a Windows 11 PC with real fans, in both modes |
+| V290 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service |
 | V289 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service; 1.2.0 also live on a Windows 11 PC with real fans, in both modes |
 | V268–V288 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service |
 | V261–V267 | 1.2.1 | automatic test on Windows, all checks; started as desktop app (these versions have no Windows service mode yet) |
@@ -84,7 +85,7 @@ The automatic test runs the release DLL unchanged against the official ZIP of ev
 machine of GitHub Actions without fans or temperature sensors. First it loads that version's FanControl engine and settings
 classes and runs the full test suite on them, from reading sensors to changing curves, restore points and saved configs. Then
 it starts that real FanControl with the plugin in its `Plugins` folder, as the desktop app and as Windows service, and checks
-over MCP that the plugin found FanControl's engine in each. Only V289 (with 1.2.0) was also checked on real fans: whether fans actually
+over MCP that the plugin found FanControl's engine in each. Only V289 (with 1.2.0) and V291 (with 1.2.1) were also checked on real fans: whether fans actually
 follow a curve needs hardware.
 
 The release DLL is built against FanControl V257 on purpose: .NET loads the FanControl version a plugin was built against or a
