@@ -29,7 +29,7 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
   with a temperature guard that restores the previous settings automatically; optionally any [HWiNFO](docs/tools.md#hwinfo-optional) reading
 - Every change is applied in memory first, with [restore points](docs/tools.md#restore-points); nothing is written to your config until you agree
 - Local only: binds to `127.0.0.1`, checks `Origin`, optional bearer token, optional read-only mode
-- Works with FanControl **V257 to V289** (.NET 10): V289 tested live on Windows 11 with real fans (desktop app and Windows service), every version since V257 started and tested automatically on Windows ([Compatibility](#compatibility))
+- Works with FanControl **V257 to V291** (.NET 10): V289 tested live on Windows 11 with real fans (desktop app and Windows service), every version since V257 started and tested automatically on Windows ([Compatibility](#compatibility))
 
 > [!WARNING]
 > **Unofficial integration.** FanControl's official plugin API can only *add* sensors. To read and change fans, curves and
@@ -71,12 +71,13 @@ Then say *"Set up my fans"* or run the `setup_fan_control` prompt.
 
 | FanControl (.NET 10) | Plugin release | How it was tested |
 |---|---|---|
+| V290–V291 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service |
 | V289 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service; 1.2.0 also live on a Windows 11 PC with real fans, in both modes |
 | V268–V288 | 1.2.1 | automatic test on Windows, all checks; started as desktop app and as Windows service |
 | V261–V267 | 1.2.1 | automatic test on Windows, all checks; started as desktop app (these versions have no Windows service mode yet) |
 | V257–V260 | 1.2.1 | automatic test on Windows, except `save_config` (these versions cannot point their config folder at a test folder); started as desktop app |
 | V255 and older | none | FanControl's engine was organised differently; not supported |
-| newer than V289 | untested | usually works; if not, see below |
+| newer than V291 | untested | usually works; if not, see below |
 | .NET Framework 4.8 edition | none | cannot load the plugin, see above |
 
 The automatic test runs the release DLL unchanged against the official ZIP of every listed version, on a Windows Server 2025
