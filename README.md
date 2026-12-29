@@ -34,8 +34,10 @@ AI client ──HTTP──▶ http://127.0.0.1:48620/mcp ──▶ FanControl.MC
 > [!WARNING]
 > **Unofficial integration.** FanControl's official plugin API can only *add* sensors. To read and change fans, curves and
 > configs, this plugin reaches into FanControl's internals, which is why FanControl lists it under *experimental unofficial integrations*.
-> A FanControl update can therefore break most tools until a plugin release supports that version. FanControl itself keeps running,
-> and so do your fans and curves. Check the [compatibility table](#compatibility) before updating FanControl, and
+> A FanControl update can therefore break most tools until a plugin release supports that version. That is rare so far: the one known
+> break was V289 (plugin 1.1.0, fixed in 1.2.0), the updates since (V290, V291) needed no change, and a weekly automatic test
+> checks new FanControl releases. FanControl itself keeps running, and so do your fans and curves.
+> Check the [compatibility table](#compatibility) before updating FanControl, and
 > **report plugin problems [here](https://github.com/huelsevoort/fancontrol-mcp/issues), not to FanControl.**
 
 ## Quick start
